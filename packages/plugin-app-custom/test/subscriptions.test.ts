@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { ConfigProvider, Effect } from "effect"
-import { consumeReset, read, writeAutomation } from "../src/subscriptions"
+import { consumeReset, googlePlan, read, writeAutomation } from "../src/subscriptions"
 
 const withProxy = <A>(url: string, effect: Effect.Effect<A>) =>
   effect.pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: { OPENCODE_LLM_PROXY_URL: url } }))))
@@ -10,6 +10,7 @@ test("normalizes quota metadata without returning account secrets and preserves 
     port: 0,
     fetch(request) {
       if (new URL(request.url).pathname === "/_admin/anthropic/status") return new Response("missing", { status: 404 })
+      if (new URL(request.url).pathname === "/_admin/google/status") return new Response("missing", { status: 404 })
       expect(new URL(request.url).pathname).toBe("/_admin/status")
       return Response.json({
         mode: "Enabled",
@@ -113,6 +114,7 @@ test("normalizes quota metadata without returning account secrets and preserves 
     ],
     automation: { enabled: false },
     anthropic: { status: "disabled", accounts: [], automation: null },
+    google: { status: "disabled", accounts: [], automation: null },
   })
   expect(JSON.stringify(result)).not.toContain("private")
 })
@@ -122,6 +124,7 @@ test("normalizes the Anthropic pool with tiers, both quota windows, active grant
     port: 0,
     fetch(request) {
       if (new URL(request.url).pathname === "/_admin/status") return Response.json({ accounts: [] })
+      if (new URL(request.url).pathname === "/_admin/google/status") return new Response("disabled", { status: 503 })
       expect(new URL(request.url).pathname).toBe("/_admin/anthropic/status")
       return Response.json({
         provider: "anthropic",
@@ -334,8 +337,230 @@ test("normalizes the Anthropic pool with tiers, both quota windows, active grant
       ],
       automation: { enabled: true },
     },
+    google: { status: "disabled", accounts: [], automation: null },
   })
   expect(JSON.stringify(result)).not.toContain("private")
+})
+
+test("normalizes the Google pool with its tiers, both Gemini windows and the states that keep an account out", async () => {
+  const google = (
+    id: string,
+    authenticationState: string,
+    tiers: { subscriptionTier?: unknown; paidTier?: unknown },
+    usage: unknown,
+    extra: Record<string, unknown> = {},
+  ) => ({
+    account: {
+      id,
+      name: id === "pro" ? "Gemini principal" : null,
+      email: `${id}@example.test`,
+      subject: "subject-private",
+      projectId: "project-private",
+      enabled: id !== "off",
+      revision: 3,
+      generation: 1,
+      expiresAt: "2026-11-30T03:00:00Z",
+      authenticationState,
+      currentTier: "free-tier",
+      ineligibleReason: null,
+      ineligibleTiers: [],
+      ...tiers,
+      ...extra,
+    },
+    usage,
+    models: ["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"],
+    routes: ["gemini-4-neon-high"],
+    profileCheckedAt: "2026-11-29T22:00:00Z",
+    usageAgeSeconds: usage ? 42 : null,
+    backoffSeconds: 0,
+    cooldownSeconds: id === "cooling" ? 90 : 0,
+    cooldownReason: id === "cooling" ? "Quota" : null,
+    inFlight: 1,
+  })
+  const usage = {
+    observedAt: "2026-11-29T22:00:00Z",
+    planType: "g1-pro-tier",
+    fiveHourPercent: 12.5,
+    fiveHourResetAt: "2026-11-30T01:00:00Z",
+    weeklyPercent: 40,
+    weeklyResetAt: "2026-12-04T12:00:00Z",
+    hasCapacity: true,
+    thirdParty: { fiveHourPercent: 0, fiveHourResetAt: null, weeklyPercent: 0, weeklyResetAt: null },
+  }
+  const requests: string[] = []
+  const server = Bun.serve({
+    port: 0,
+    fetch(request) {
+      const path = new URL(request.url).pathname
+      requests.push(path)
+      if (path === "/_admin/status") return Response.json({ accounts: [] })
+      if (path === "/_admin/anthropic/status") return new Response("missing", { status: 404 })
+      expect(path).toBe("/_admin/google/status")
+      return Response.json({
+        status: "ok",
+        polling: { lastAttemptAt: "2026-11-29T22:00:00Z", lastSuccessAt: "2026-11-29T22:00:00Z", lastFailure: null },
+        agyCliVersion: "1.5.8",
+        loaded: true,
+        writable: true,
+        issues: {},
+        // The pool never reports automation, but a proxy that did must not turn it on in the app.
+        resetAutomation: { enabled: true },
+        accounts: [
+          google("pro", "Authenticated", { subscriptionTier: "g1-pro-tier", paidTier: "g1-pro-tier" }, usage, {
+            refreshToken: "token-private",
+          }),
+          google(
+            "ultra",
+            "Authenticated",
+            { subscriptionTier: "standard-tier", paidTier: { id: "g1-ultra-tier" } },
+            { ...usage, planType: null, fiveHourPercent: 100, weeklyPercent: 60, hasCapacity: false },
+          ),
+          google("cooling", "Authenticated", { subscriptionTier: "g1-pro-tier" }, { ...usage, fiveHourPercent: null }),
+          google("suspended", "Suspended", { paidTier: "g1-pro-tier" }, null),
+          google("verify", "VerificationRequired", { paidTier: "g1-pro-tier" }, null),
+          google("login", "ReauthenticationRequired", { paidTier: "g1-pro-tier" }, null),
+          google("age", "Ineligible", { subscriptionTier: null }, null, {
+            ineligibleReason: "RESTRICTED_AGE",
+            ineligibleTiers: [
+              { tierId: "g1-pro-tier", reasonCode: "RESTRICTED_AGE", reasonMessage: "private message" },
+            ],
+          }),
+          { ...google("age-item", "Ineligible", {}, null), ineligibleReason: "RESTRICTED_AGE" },
+          google("off", "Authenticated", {}, null),
+        ],
+        apiKeys: { configured: false, active: null, issues: [], keys: [] },
+      })
+    },
+  })
+  const result = await Effect.runPromise(
+    withProxy(server.url.toString(), read()).pipe(Effect.ensuring(Effect.sync(() => server.stop(true)))),
+  )
+  const none = {
+    bankedResets: null,
+    fable: null,
+    fiveHourRemaining: null,
+    fiveHourResetAt: null,
+    remaining: null,
+    resetAt: null,
+    observedAt: null,
+    stale: true,
+    hasCapacity: null,
+    credits: null,
+    cooldownSeconds: 0,
+  }
+  expect(requests.toSorted()).toEqual(["/_admin/anthropic/status", "/_admin/google/status", "/_admin/status"])
+  expect(result.anthropic).toEqual({ status: "disabled", accounts: [], automation: null })
+  expect(result.google).toEqual({
+    status: "ok",
+    accounts: [
+      {
+        id: "pro",
+        name: "Gemini principal",
+        enabled: true,
+        plan: "aipro",
+        authenticated: true,
+        cooldownSeconds: 0,
+        bankedResets: null,
+        fable: null,
+        fiveHourRemaining: 87.5,
+        fiveHourResetAt: "2026-11-30T01:00:00Z",
+        remaining: 60,
+        resetAt: "2026-12-04T12:00:00Z",
+        observedAt: "2026-11-29T22:00:00Z",
+        stale: false,
+        hasCapacity: true,
+        credits: null,
+      },
+      {
+        id: "ultra",
+        name: "ultra@example.test",
+        enabled: true,
+        // An unknown paid tier passes through until a real Ultra login records its id.
+        plan: "g1-ultra-tier",
+        authenticated: true,
+        cooldownSeconds: 0,
+        bankedResets: null,
+        fable: null,
+        fiveHourRemaining: 0,
+        fiveHourResetAt: "2026-11-30T01:00:00Z",
+        remaining: 40,
+        resetAt: "2026-12-04T12:00:00Z",
+        observedAt: "2026-11-29T22:00:00Z",
+        stale: false,
+        hasCapacity: false,
+        credits: null,
+      },
+      {
+        id: "cooling",
+        name: "cooling@example.test",
+        enabled: true,
+        plan: "aipro",
+        authenticated: true,
+        cooldownSeconds: 90,
+        bankedResets: null,
+        fable: null,
+        fiveHourRemaining: null,
+        fiveHourResetAt: "2026-11-30T01:00:00Z",
+        remaining: 60,
+        resetAt: "2026-12-04T12:00:00Z",
+        observedAt: "2026-11-29T22:00:00Z",
+        stale: false,
+        hasCapacity: true,
+        credits: null,
+      },
+      {
+        ...none,
+        id: "suspended",
+        name: "suspended@example.test",
+        enabled: true,
+        plan: "aipro",
+        authenticated: false,
+        state: "suspended",
+      },
+      {
+        ...none,
+        id: "verify",
+        name: "verify@example.test",
+        enabled: true,
+        plan: "aipro",
+        authenticated: false,
+        state: "verification",
+      },
+      { ...none, id: "login", name: "login@example.test", enabled: true, plan: "aipro", authenticated: false },
+      {
+        ...none,
+        id: "age",
+        name: "age@example.test",
+        enabled: true,
+        plan: null,
+        authenticated: false,
+        state: "ineligible",
+        stateReason: "RESTRICTED_AGE",
+      },
+      {
+        ...none,
+        id: "age-item",
+        name: "age-item@example.test",
+        enabled: true,
+        plan: null,
+        authenticated: false,
+        state: "ineligible",
+        stateReason: "RESTRICTED_AGE",
+      },
+      { ...none, id: "off", name: "off@example.test", enabled: false, plan: null, authenticated: true },
+    ],
+    automation: null,
+  })
+  // A plain login keeps the original shape: no `state` key at all.
+  expect(Object.keys(result.google.accounts[5]!)).not.toContain("state")
+  expect(JSON.stringify(result)).not.toContain("private")
+})
+
+test("maps Google tier ids to plans distinct from Codex's", () => {
+  expect(googlePlan("g1-pro-tier")).toBe("aipro")
+  expect(googlePlan("g1-ultra-tier")).toBe("g1-ultra-tier")
+  expect(googlePlan("free-tier")).toBe("free-tier")
+  expect(googlePlan(null)).toBeNull()
 })
 
 test("returns explicit states for missing configuration and failed or malformed responses", async () => {
@@ -344,6 +569,7 @@ test("returns explicit states for missing configuration and failed or malformed 
     accounts: [],
     automation: null,
     anthropic: { status: "disabled", accounts: [], automation: null },
+    google: { status: "disabled", accounts: [], automation: null },
   })
   const failed = Bun.serve({ port: 0, fetch: () => new Response("no", { status: 500 }) })
   expect(
@@ -355,6 +581,7 @@ test("returns explicit states for missing configuration and failed or malformed 
     accounts: [],
     automation: null,
     anthropic: { status: "unavailable", accounts: [], automation: null },
+    google: { status: "unavailable", accounts: [], automation: null },
   })
   const disabled = Bun.serve({ port: 0, fetch: () => new Response("no", { status: 503 }) })
   expect(
@@ -366,6 +593,7 @@ test("returns explicit states for missing configuration and failed or malformed 
     accounts: [],
     automation: null,
     anthropic: { status: "disabled", accounts: [], automation: null },
+    google: { status: "disabled", accounts: [], automation: null },
   })
   const malformed = Bun.serve({ port: 0, fetch: () => Response.json({ unexpected: true }) })
   expect(
@@ -377,6 +605,7 @@ test("returns explicit states for missing configuration and failed or malformed 
     accounts: [],
     automation: null,
     anthropic: { status: "unavailable", accounts: [], automation: null },
+    google: { status: "unavailable", accounts: [], automation: null },
   })
 })
 
@@ -491,6 +720,7 @@ test("times out an unresponsive proxy after eight seconds", async () => {
     accounts: [],
     automation: null,
     anthropic: { status: "unavailable", accounts: [], automation: null },
+    google: { status: "unavailable", accounts: [], automation: null },
   })
   expect(performance.now() - started).toBeGreaterThanOrEqual(7_500)
 }, 10_000)
