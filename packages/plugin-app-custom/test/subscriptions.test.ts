@@ -361,11 +361,16 @@ test("normalizes the Google pool with its tiers, both Gemini windows and the sta
       generation: 1,
       expiresAt: "2026-11-30T03:00:00Z",
       authenticationState,
+      currentTier: "free-tier",
+      ineligibleReason: null,
+      ineligibleTiers: [],
       ...tiers,
       ...extra,
     },
     usage,
     models: ["gemini-4-carbon", "gemini-4-hydrogen", "gemini-4-neon"],
+    routes: ["gemini-4-neon-high"],
+    profileCheckedAt: "2026-11-29T22:00:00Z",
     usageAgeSeconds: usage ? 42 : null,
     backoffSeconds: 0,
     cooldownSeconds: id === "cooling" ? 90 : 0,
@@ -394,6 +399,10 @@ test("normalizes the Google pool with its tiers, both Gemini windows and the sta
       return Response.json({
         status: "ok",
         polling: { lastAttemptAt: "2026-11-29T22:00:00Z", lastSuccessAt: "2026-11-29T22:00:00Z", lastFailure: null },
+        agyCliVersion: "1.5.8",
+        loaded: true,
+        writable: true,
+        issues: {},
         // The pool never reports automation, but a proxy that did must not turn it on in the app.
         resetAutomation: { enabled: true },
         accounts: [
@@ -410,11 +419,16 @@ test("normalizes the Google pool with its tiers, both Gemini windows and the sta
           google("suspended", "Suspended", { paidTier: "g1-pro-tier" }, null),
           google("verify", "VerificationRequired", { paidTier: "g1-pro-tier" }, null),
           google("login", "ReauthenticationRequired", { paidTier: "g1-pro-tier" }, null),
-          google("age", "Ineligible", { subscriptionTier: null }, null, { ineligibleReason: "RESTRICTED_AGE" }),
+          google("age", "Ineligible", { subscriptionTier: null }, null, {
+            ineligibleReason: "RESTRICTED_AGE",
+            ineligibleTiers: [
+              { tierId: "g1-pro-tier", reasonCode: "RESTRICTED_AGE", reasonMessage: "private message" },
+            ],
+          }),
           { ...google("age-item", "Ineligible", {}, null), ineligibleReason: "RESTRICTED_AGE" },
           google("off", "Authenticated", {}, null),
         ],
-        apiKeys: { configured: 1, active: "google-private", issues: [], keys: [] },
+        apiKeys: { configured: false, active: null, issues: [], keys: [] },
       })
     },
   })
