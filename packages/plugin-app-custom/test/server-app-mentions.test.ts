@@ -24,7 +24,7 @@ it.live(
       const proxy = Bun.serve({
         port: 0,
         fetch: (request) =>
-          new URL(request.url).pathname === "/_admin/anthropic/status"
+          ["/_admin/anthropic/status", "/_admin/google/status"].includes(new URL(request.url).pathname)
             ? new Response(null, { status: 404 })
             : Response.json({
                 accounts: [
@@ -156,6 +156,7 @@ it.live(
         ],
         automation: null,
         anthropic: { status: "disabled", accounts: [], automation: null },
+        google: { status: "disabled", accounts: [], automation: null },
       })
       expect(JSON.stringify(subscriptions)).not.toContain("private")
 

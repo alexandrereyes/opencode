@@ -94,6 +94,30 @@ const AnthropicStatus = Schema.Struct({
   ),
 })
 
+// Google tiers may come as a bare id or as `{ id }`, as `loadCodeAssist` reports them.
+const GoogleTier = Schema.optional(Schema.NullOr(Schema.Union([Schema.String, Schema.Struct({ id: Schema.String })])))
+
+const GoogleStatus = Schema.Struct({
+  accounts: Schema.Array(
+    Schema.Struct({
+      account: Schema.Struct({
+        id: Schema.String,
+        name: Schema.NullOr(Schema.String),
+        email: Schema.String,
+        enabled: Schema.Boolean,
+        subscriptionTier: GoogleTier,
+        paidTier: GoogleTier,
+        authenticationState: Schema.String,
+        ineligibleReason: Schema.optional(Schema.NullOr(Schema.String)),
+      }),
+      usage: Usage,
+      usageAgeSeconds: Schema.NullOr(Schema.Finite),
+      cooldownSeconds: Schema.Finite,
+      ineligibleReason: Schema.optional(Schema.NullOr(Schema.String)),
+    }),
+  ),
+})
+
 export const registerSubscriptions = Effect.fn("Subscriptions.register")(function* (
   ctx: Omit<Plugin.Context, "storage">,
 ) {
@@ -128,10 +152,13 @@ export const read = Effect.fn("Subscriptions.read")(function* () {
       accounts: [],
       automation: null,
       anthropic: { status: "disabled" as const, accounts: [], automation: null },
+      google: { status: "disabled" as const, accounts: [], automation: null },
     }
   const base = url.replace(/\/$/, "")
-  const [codex, anthropic] = yield* Effect.all([readCodex(base), readAnthropic(base)], { concurrency: 2 })
-  return { status: codex.status, accounts: codex.accounts, automation: codex.automation, anthropic }
+  const [codex, anthropic, google] = yield* Effect.all([readCodex(base), readAnthropic(base), readGoogle(base)], {
+    concurrency: 3,
+  })
+  return { status: codex.status, accounts: codex.accounts, automation: codex.automation, anthropic, google }
 })
 
 // Resolves to null when the proxy is unconfigured, unreachable, or rejects the change.
@@ -255,6 +282,58 @@ const readAnthropic = (base: string) =>
     Effect.provide(FetchHttpClient.layer),
   )
 
+// The Google pool has no banked resets, automation or Fable.
+const readGoogle = (base: string) =>
+  Effect.gen(function* () {
+    const client = yield* HttpClient.HttpClient
+    const response = yield* client.get(`${base}/_admin/google/status`)
+    // Proxies without the Google pool answer 404, and a disabled pool answers 503.
+    if (response.status === 404 || response.status === 503)
+      return { status: "disabled" as const, accounts: [], automation: null }
+    if (response.status !== 200) return { status: "unavailable" as const, accounts: [], automation: null }
+    const data = yield* Schema.decodeUnknownEffect(GoogleStatus)(yield* response.json)
+    return {
+      status: "ok" as const,
+      accounts: data.accounts.map((item) =>
+        account(
+          {
+            ...item,
+            account: { ...item.account, ineligibleReason: item.account.ineligibleReason ?? item.ineligibleReason },
+          },
+          googlePlan(
+            item.usage?.planType ?? googleTier(item.account.paidTier) ?? googleTier(item.account.subscriptionTier),
+          ),
+          null,
+          null,
+        ),
+      ),
+      automation: null,
+    }
+  }).pipe(
+    Effect.timeout("8 seconds"),
+    Effect.orElseSucceed(() => ({ status: "unavailable" as const, accounts: [], automation: null })),
+    Effect.provide(FetchHttpClient.layer),
+  )
+
+function googleTier(tier: string | { id: string } | null | undefined) {
+  if (tier == null) return null
+  return typeof tier === "string" ? tier : tier.id
+}
+
+// Google AI tier ids; the Ultra 5x/20x ids are mapped once a real Ultra login records them. Plan strings stay apart
+// from Codex's `pro`, and unknown tiers pass through unchanged.
+export function googlePlan(tier: string | null) {
+  if (tier === "g1-pro-tier") return "aipro"
+  return tier
+}
+
+// Authentication states that keep an account out for a reason other than a plain login.
+const ACCOUNT_STATES = new Map([
+  ["Suspended", "suspended"],
+  ["VerificationRequired", "verification"],
+  ["Ineligible", "ineligible"],
+])
+
 // Older proxies omit the automation fields; the client then hides the switch.
 function automation(data: { resetAutomation?: { enabled: boolean } }) {
   return data.resetAutomation ? { enabled: data.resetAutomation.enabled } : null
@@ -262,7 +341,14 @@ function automation(data: { resetAutomation?: { enabled: boolean } }) {
 
 function account(
   item: {
-    account: { id: string; name: string | null; email: string; enabled: boolean; authenticationState: string }
+    account: {
+      id: string
+      name: string | null
+      email: string
+      enabled: boolean
+      authenticationState: string
+      ineligibleReason?: string | null
+    }
     usage: typeof Usage.Type
     usageAgeSeconds: number | null
     cooldownSeconds: number
@@ -271,6 +357,8 @@ function account(
   bankedResets: Subscriptions.BankedResets | null,
   fable: Subscriptions.Fable | null,
 ): Subscriptions.Account {
+  const state = ACCOUNT_STATES.get(item.account.authenticationState)
+  const reason = state === "ineligible" ? item.account.ineligibleReason : null
   return {
     id: item.account.id,
     name: item.account.name || item.account.email,
@@ -289,6 +377,8 @@ function account(
     stale: item.usageAgeSeconds === null || item.usageAgeSeconds < 0 || item.usageAgeSeconds > 65 * 60,
     hasCapacity: item.usage?.hasCapacity ?? null,
     credits: item.usage?.credits?.balance ?? null,
+    ...(state ? { state } : {}),
+    ...(reason ? { stateReason: reason } : {}),
   }
 }
 

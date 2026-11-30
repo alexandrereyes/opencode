@@ -42,6 +42,11 @@ export const Account = Schema.Struct({
   stale: Schema.Boolean,
   hasCapacity: Schema.NullOr(Schema.Boolean),
   credits: Schema.NullOr(Schema.Number),
+  // Why an unauthenticated account is out, when it is not a plain login: `suspended`, `verification` or `ineligible`
+  // (Google). Omitted otherwise; older apps ignore it and read `authenticated: false`.
+  state: Schema.optional(Schema.String),
+  // The provider's reason for `ineligible`, such as Google's `RESTRICTED_AGE`.
+  stateReason: Schema.optional(Schema.String),
 }).annotate({ identifier: "Subscriptions.Account" })
 
 export interface Automation extends Schema.Schema.Type<typeof Automation> {}
@@ -63,6 +68,8 @@ export const Info = Schema.Struct({
   accounts: Schema.Array(Account),
   automation: Schema.NullOr(Automation),
   anthropic: Pool,
+  // Gemini through a Google AI subscription: no banked resets, automation or Fable. Older apps ignore it.
+  google: Pool,
 }).annotate({ identifier: "Subscriptions.Info" })
 
 export interface ResetResult extends Schema.Schema.Type<typeof ResetResult> {}
