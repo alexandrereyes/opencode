@@ -9,6 +9,7 @@ test("normalizes quota metadata without returning account secrets and preserves 
   const server = Bun.serve({
     port: 0,
     fetch(request) {
+      if (new URL(request.url).pathname === "/_admin/antigravity/usage") return new Response(null, { status: 404 })
       if (new URL(request.url).pathname === "/_admin/anthropic/status") return new Response("missing", { status: 404 })
       if (new URL(request.url).pathname === "/_admin/google/status") return new Response("missing", { status: 404 })
       expect(new URL(request.url).pathname).toBe("/_admin/status")
@@ -123,6 +124,7 @@ test("normalizes the Anthropic pool with tiers, both quota windows, active grant
   const server = Bun.serve({
     port: 0,
     fetch(request) {
+      if (new URL(request.url).pathname === "/_admin/antigravity/usage") return new Response(null, { status: 404 })
       if (new URL(request.url).pathname === "/_admin/status") return Response.json({ accounts: [] })
       if (new URL(request.url).pathname === "/_admin/google/status") return new Response("disabled", { status: 503 })
       expect(new URL(request.url).pathname).toBe("/_admin/anthropic/status")
@@ -393,6 +395,7 @@ test("normalizes the Google pool with its tiers, both Gemini windows and the sta
     fetch(request) {
       const path = new URL(request.url).pathname
       requests.push(path)
+      if (path === "/_admin/antigravity/usage") return new Response(null, { status: 404 })
       if (path === "/_admin/status") return Response.json({ accounts: [] })
       if (path === "/_admin/anthropic/status") return new Response("missing", { status: 404 })
       expect(path).toBe("/_admin/google/status")
@@ -448,7 +451,12 @@ test("normalizes the Google pool with its tiers, both Gemini windows and the sta
     credits: null,
     cooldownSeconds: 0,
   }
-  expect(requests.toSorted()).toEqual(["/_admin/anthropic/status", "/_admin/google/status", "/_admin/status"])
+  expect(requests.toSorted()).toEqual([
+    "/_admin/anthropic/status",
+    "/_admin/antigravity/usage",
+    "/_admin/google/status",
+    "/_admin/status",
+  ])
   expect(result.anthropic).toEqual({ status: "disabled", accounts: [], automation: null })
   expect(result.google).toEqual({
     status: "ok",
@@ -561,6 +569,50 @@ test("maps Google tier ids to plans distinct from Codex's", () => {
   expect(googlePlan("g1-ultra-tier")).toBe("g1-ultra-tier")
   expect(googlePlan("free-tier")).toBe("free-tier")
   expect(googlePlan(null)).toBeNull()
+})
+
+test("uses the CLI's remaining quota directly, including zero, without exposing a legacy account or inventing a plan", async () => {
+  const observedAt = "2026-12-02T19:29:41Z"
+  const resetAt = "2026-12-09T19:29:41Z"
+  for (const [status, remaining] of [
+    [200, 98.75],
+    [200, 0],
+    [401, null],
+    [502, null],
+  ] as const) {
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const path = new URL(request.url).pathname
+        if (path === "/_admin/status") return Response.json({ accounts: [] })
+        if (path === "/_admin/anthropic/status") return new Response(null, { status: 404 })
+        expect(path).toBe("/_admin/antigravity/usage")
+        return Response.json(
+          { observedAt, weekly: { remainingPercent: remaining, resetAt }, fiveHour: null },
+          { status },
+        )
+      },
+    })
+    const result = await Effect.runPromise(
+      withProxy(server.url.toString(), read()).pipe(Effect.ensuring(Effect.sync(() => server.stop(true)))),
+    )
+    if (status === 502) expect(result.google).toEqual({ status: "unavailable", accounts: [], automation: null })
+    else {
+      expect(result.google.status).toBe("ok")
+      expect(result.google.accounts).toHaveLength(1)
+      expect(result.google.accounts[0]).toMatchObject({
+        id: "antigravity-cli",
+        plan: "antigravity-cli",
+        remaining,
+        resetAt: status === 200 ? resetAt : null,
+        fiveHourRemaining: null,
+        fiveHourResetAt: null,
+        authenticated: status === 200,
+        hasCapacity: remaining === null ? null : remaining > 0,
+        bankedResets: null,
+      })
+    }
+  }
 })
 
 test("returns explicit states for missing configuration and failed or malformed responses", async () => {

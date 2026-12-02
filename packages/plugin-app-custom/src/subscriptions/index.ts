@@ -97,6 +97,14 @@ const AnthropicStatus = Schema.Struct({
 // Google tiers may come as a bare id or as `{ id }`, as `loadCodeAssist` reports them.
 const GoogleTier = Schema.optional(Schema.NullOr(Schema.Union([Schema.String, Schema.Struct({ id: Schema.String })])))
 
+const CliWindow = Schema.NullOr(
+  Schema.Struct({
+    remainingPercent: Schema.Finite.check(Schema.isBetween({ minimum: 0, maximum: 100 })),
+    resetAt: Schema.NullOr(Schema.String),
+  }),
+)
+const CliUsage = Schema.Struct({ observedAt: Schema.String, weekly: CliWindow, fiveHour: CliWindow })
+
 const GoogleStatus = Schema.Struct({
   accounts: Schema.Array(
     Schema.Struct({
@@ -286,6 +294,38 @@ const readAnthropic = (base: string) =>
 const readGoogle = (base: string) =>
   Effect.gen(function* () {
     const client = yield* HttpClient.HttpClient
+    // Prefer the CLI profile used for inference. Never add it to a legacy pool that may contain the same login.
+    const cli = yield* client.get(`${base}/_admin/antigravity/usage`)
+    if (cli.status === 200 || cli.status === 401) {
+      const quota = cli.status === 200 ? yield* Schema.decodeUnknownEffect(CliUsage)(yield* cli.json) : null
+      const windows = [quota?.weekly, quota?.fiveHour].flatMap((window) => (window ? [window.remainingPercent] : []))
+      return {
+        status: "ok" as const,
+        automation: null,
+        accounts: [
+          {
+            id: "antigravity-cli",
+            name: "Login do Antigravity",
+            plan: "antigravity-cli",
+            enabled: true,
+            authenticated: cli.status === 200,
+            cooldownSeconds: 0,
+            bankedResets: null,
+            fable: null,
+            credits: null,
+            remaining: quota?.weekly?.remainingPercent ?? null,
+            resetAt: quota?.weekly?.resetAt ?? null,
+            fiveHourRemaining: quota?.fiveHour?.remainingPercent ?? null,
+            fiveHourResetAt: quota?.fiveHour?.resetAt ?? null,
+            observedAt: quota?.observedAt ?? null,
+            stale: !quota,
+            hasCapacity: windows.length ? windows.every((left) => left > 0) : null,
+          },
+        ],
+      }
+    }
+    if (cli.status !== 404 && cli.status !== 503)
+      return { status: "unavailable" as const, accounts: [], automation: null }
     const response = yield* client.get(`${base}/_admin/google/status`)
     // Proxies without the Google pool answer 404, and a disabled pool answers 503.
     if (response.status === 404 || response.status === 503)
