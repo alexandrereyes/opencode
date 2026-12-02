@@ -588,7 +588,12 @@ test("uses the CLI's remaining quota directly, including zero, without exposing 
         if (path === "/_admin/anthropic/status") return new Response(null, { status: 404 })
         expect(path).toBe("/_admin/antigravity/usage")
         return Response.json(
-          { observedAt, weekly: { remainingPercent: remaining, resetAt }, fiveHour: null },
+          {
+            observedAt,
+            weekly: { remainingPercent: remaining, resetAt },
+            fiveHour: null,
+            planName: "Antigravity Starter Quota",
+          },
           { status },
         )
       },
@@ -602,6 +607,7 @@ test("uses the CLI's remaining quota directly, including zero, without exposing 
       expect(result.google.accounts).toHaveLength(1)
       expect(result.google.accounts[0]).toMatchObject({
         id: "antigravity-cli",
+        planName: status === 200 ? "Antigravity Starter Quota" : null,
         plan: "antigravity-cli",
         remaining,
         resetAt: status === 200 ? resetAt : null,

@@ -103,7 +103,12 @@ const CliWindow = Schema.NullOr(
     resetAt: Schema.NullOr(Schema.String),
   }),
 )
-const CliUsage = Schema.Struct({ observedAt: Schema.String, weekly: CliWindow, fiveHour: CliWindow })
+const CliUsage = Schema.Struct({
+  observedAt: Schema.String,
+  weekly: CliWindow,
+  fiveHour: CliWindow,
+  planName: Schema.optional(Schema.NullOr(Schema.String)),
+})
 
 const GoogleStatus = Schema.Struct({
   accounts: Schema.Array(
@@ -307,6 +312,7 @@ const readGoogle = (base: string) =>
             id: "antigravity-cli",
             name: "Login do Antigravity",
             plan: "antigravity-cli",
+            planName: quota?.planName ?? null,
             enabled: true,
             authenticated: cli.status === 200,
             cooldownSeconds: 0,

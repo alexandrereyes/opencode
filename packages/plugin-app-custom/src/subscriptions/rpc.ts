@@ -29,6 +29,8 @@ export const Account = Schema.Struct({
   name: Schema.String,
   enabled: Schema.Boolean,
   plan: Schema.NullOr(Schema.String),
+  // Official display name when supplied by the CLI; the stable plan key still groups the quota.
+  planName: Schema.optional(Schema.NullOr(Schema.String)),
   authenticated: Schema.Boolean,
   cooldownSeconds: Schema.Number,
   // Resets of the weekly quota only; Fable resets are in `fable.bankedResets`.
