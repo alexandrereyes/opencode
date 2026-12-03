@@ -100,6 +100,8 @@ the later customizations listed below; against `de291ab7b` after the 2026-11-22 
 
 ### Remaining customizations
 
+Antigravity's ACP bridge uses direct MCP tools. `packages/core/src/session/context.ts` selects the tool snapshot and MCP guidance together, using the provider-scoped `experimental.tool.mode` hook in the Effect and Promise session APIs. `packages/core/src/tool/plugin/opencode.ts` puts the worktree hint on the tool that owns it: tool-free requests and direct-tool sessions must not receive instructions to call `execute`. Retire these adaptations when upstream supports provider-scoped tool discovery and tool-local worktree guidance.
+
 Plugin context extensions. Files: `packages/core/src/plugin/host.ts`;
 `packages/plugin/src/{job,mcp,message,request}.ts`,
 `packages/plugin/src/{effect,promise}/{job,message,request,mcp,plugin,session,index}.ts` and `promise/adapter.ts`; test
@@ -254,6 +256,9 @@ prefixes. A new entry also needs its reason and exit condition above; the `#` li
 
 ```text
 # Plugin context extensions (Remaining customizations)
+packages/core/src/session/context.ts
+packages/core/src/tool/plugin/opencode.ts
+packages/core/test/session-runner.test.ts
 packages/core/src/plugin/host.ts
 packages/plugin/src/job.ts
 packages/plugin/src/mcp.ts

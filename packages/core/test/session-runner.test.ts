@@ -2467,6 +2467,46 @@ describe("SessionRunnerLLM", () => {
     ])
   })
 
+  scenario("switches an existing tool catalog to executable direct tools for the selected provider", function* (s) {
+    const registry = yield* Tool.Service
+    const hooks = yield* PluginHooks.Service
+    yield* transformTools(
+      registry,
+      {
+        stamp: {
+          name: "stamp",
+          description: "Read the project stamp",
+          input: Schema.Struct({}),
+          output: Schema.String,
+          execute: () => Effect.succeed({ output: "receipt-83" }),
+        },
+      },
+      { namespace: "project" },
+    )
+    yield* hooks.register(
+      "session",
+      "experimental.tool.mode",
+      (event) =>
+        Effect.sync(() => {
+          event.direct = true
+        }),
+      { providerID: "direct" },
+    )
+    yield* s.runPrompt("First")
+    expect(s.requests[0]?.system.map((part) => part.text).join("\n")).toContain("tools.project.stamp")
+    yield* s.bus.publish(SessionEvent.ModelSelected, {
+      sessionID,
+      model: { id: ID.make("replacement"), providerID: Provider.ID.make("direct") },
+    })
+    yield* s.llm.push(TestLLM.toolCall("call-stamp", "project_stamp", {}), [])
+    yield* s.runPrompt("Read the stamp")
+    const direct = s.requests[1]!
+    expect(direct.tools.map((tool) => tool.name)).toContain("project_stamp")
+    expect(direct.tools.map((tool) => tool.name)).not.toContain("execute")
+    expect(direct.system.map((part) => part.text).join("\n")).not.toContain("tools.project.stamp")
+    expect(JSON.stringify(s.requests[2]?.messages)).toContain("receipt-83")
+  })
+
   scenario("narrates only the Code Mode tools that change, through compaction and fork", function* (s) {
     const registry = yield* Tool.Service
     const register = (name: string, count: number, from = 0) =>

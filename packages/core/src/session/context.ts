@@ -13,6 +13,7 @@ import { Instructions } from "../instructions/index.js"
 import { InstructionBuiltIns } from "../instructions/builtins.js"
 import { Location } from "../location.js"
 import { McpInstructions } from "../mcp/instructions.js"
+import { PluginHooks } from "../plugin/hooks.js"
 import { McpTool } from "../tool/mcp.js"
 import { ReferenceInstructions } from "../reference/instructions.js"
 import { SkillInstructions } from "../skill/instructions.js"
@@ -78,6 +79,7 @@ const layer = Layer.effect(
     const agents = yield* Agent.Service
     const builtins = yield* InstructionBuiltIns.Service
     const model = yield* Model.Service
+    const hooks = yield* PluginHooks.Service
     const db = (yield* Database.Service).db
     const discovery = yield* InstructionDiscovery.Service
     const entries = yield* InstructionEntry.Service
@@ -144,14 +146,29 @@ const layer = Layer.effect(
       if (!agent.info) return yield* new AgentNotFoundError({ sessionID: session.id, agent: session.agent ?? agent.id })
       // Session permissions narrow discovery the same way they narrow the tool snapshot.
       const permissions = Permission.merge(agent.info.permissions, session.permissions ?? [])
+      const agentModel = agent.info.model
+      const configured =
+        session.model ??
+        (agentModel && (yield* model.get(agentModel.providerID, agentModel.id))?.enabled ? agentModel : undefined)
+      const preferred = configured ?? (yield* model.default())
+      const direct =
+        preferred &&
+        (yield* hooks.trigger("session", "experimental.tool.mode", {
+          sessionID,
+          model: Model.Ref.make({ id: preferred.id, providerID: preferred.providerID, variant: configured?.variant }),
+          direct: false,
+        })).direct
+      const discoveryRules = direct
+        ? Permission.merge(permissions, [{ action: "execute", resource: "*", effect: "deny" }])
+        : permissions
       const loaded = yield* Effect.all(
         {
-          tools: registry.snapshot(permissions, location),
+          tools: registry.snapshot(discoveryRules, location),
           builtins: builtins.load(),
           discovery: discovery.load(),
           skills: skillInstructions.load(permissions),
           references: referenceInstructions.load(),
-          mcp: mcpInstructions.load(permissions),
+          mcp: mcpInstructions.load(discoveryRules),
           entries: entries.load(sessionID),
         },
         { concurrency: "unbounded" },
@@ -163,7 +180,7 @@ const layer = Layer.effect(
         // prompt-cache prefix: user-level catalog and guidance, then project instructions, then
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
-          CodeModeInstructions.make(loaded.tools.codeModeCatalog),
+          direct ? Instructions.empty : CodeModeInstructions.make(loaded.tools.codeModeCatalog),
           loaded.mcp,
           loaded.references,
           loaded.skills,
@@ -217,6 +234,7 @@ export const node = makeLocationNode({
   layer,
   deps: [
     Agent.node,
+    PluginHooks.node,
     Model.node,
     Database.node,
     InstructionBuiltIns.node,

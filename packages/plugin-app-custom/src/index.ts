@@ -48,6 +48,17 @@ export default Plugin.define({
       yield* registerDirectories(ctx)
       yield* registerSubscriptions(ctx)
       yield* registerProxySessions(ctx)
+      // The ACP worker advertises client tools through MCP, with their original names and schemas.
+      yield* ctx.session.hook(
+        "experimental.tool.mode",
+        (event) =>
+          Effect.sync(() => {
+            event.direct = true
+          }),
+        {
+          providerID: "antigravity",
+        },
+      )
       yield* registerCodexSearch(ctx)
       yield* registerSessions(ctx)
       yield* registerSnippets(ctx)

@@ -202,6 +202,8 @@ export interface SessionIdle {
 }
 
 export interface SessionHooks {
+  /** Select direct tool discovery before the executable snapshot and its guidance are built. Does not grant tools. */
+  readonly "experimental.tool.mode": { readonly model: Model.Ref; readonly sessionID: Session.ID; direct: boolean }
   readonly fork: { readonly sessionID: Session.ID }
   readonly prompt: SessionPrompt
   readonly context: SessionContext
