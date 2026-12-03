@@ -9,7 +9,7 @@ test("normalizes quota metadata without returning account secrets and preserves 
   const server = Bun.serve({
     port: 0,
     fetch(request) {
-      if (new URL(request.url).pathname === "/_admin/antigravity/usage") return new Response(null, { status: 404 })
+      if (new URL(request.url).pathname.startsWith("/_admin/antigravity/")) return new Response(null, { status: 404 })
       if (new URL(request.url).pathname === "/_admin/anthropic/status") return new Response("missing", { status: 404 })
       if (new URL(request.url).pathname === "/_admin/google/status") return new Response("missing", { status: 404 })
       expect(new URL(request.url).pathname).toBe("/_admin/status")
@@ -124,7 +124,7 @@ test("normalizes the Anthropic pool with tiers, both quota windows, active grant
   const server = Bun.serve({
     port: 0,
     fetch(request) {
-      if (new URL(request.url).pathname === "/_admin/antigravity/usage") return new Response(null, { status: 404 })
+      if (new URL(request.url).pathname.startsWith("/_admin/antigravity/")) return new Response(null, { status: 404 })
       if (new URL(request.url).pathname === "/_admin/status") return Response.json({ accounts: [] })
       if (new URL(request.url).pathname === "/_admin/google/status") return new Response("disabled", { status: 503 })
       expect(new URL(request.url).pathname).toBe("/_admin/anthropic/status")
@@ -395,7 +395,7 @@ test("normalizes the Google pool with its tiers, both Gemini windows and the sta
     fetch(request) {
       const path = new URL(request.url).pathname
       requests.push(path)
-      if (path === "/_admin/antigravity/usage") return new Response(null, { status: 404 })
+      if (path.startsWith("/_admin/antigravity/")) return new Response(null, { status: 404 })
       if (path === "/_admin/status") return Response.json({ accounts: [] })
       if (path === "/_admin/anthropic/status") return new Response("missing", { status: 404 })
       expect(path).toBe("/_admin/google/status")
@@ -453,6 +453,7 @@ test("normalizes the Google pool with its tiers, both Gemini windows and the sta
   }
   expect(requests.toSorted()).toEqual([
     "/_admin/anthropic/status",
+    "/_admin/antigravity/status",
     "/_admin/antigravity/usage",
     "/_admin/google/status",
     "/_admin/status",
@@ -586,6 +587,8 @@ test("uses the CLI's remaining quota directly, including zero, without exposing 
         const path = new URL(request.url).pathname
         if (path === "/_admin/status") return Response.json({ accounts: [] })
         if (path === "/_admin/anthropic/status") return new Response(null, { status: 404 })
+        // A proxy before the account pool: only the single-profile route exists.
+        if (path === "/_admin/antigravity/status") return new Response(null, { status: 404 })
         expect(path).toBe("/_admin/antigravity/usage")
         return Response.json(
           {
@@ -618,6 +621,163 @@ test("uses the CLI's remaining quota directly, including zero, without exposing 
         bankedResets: null,
       })
     }
+  }
+})
+
+test("lists every account of the Antigravity CLI pool with its tier, quota and the state that keeps it out", async () => {
+  const cli = (id: string, authenticationState: string, extra: Record<string, unknown> = {}) => ({
+    id,
+    email: `${id}@example.test`,
+    name: null,
+    enabled: true,
+    order: 0,
+    authenticationState,
+    stateReason: null,
+    stateSince: null,
+    tier: { id: "g1-pro-tier", name: "Google AI Pro" },
+    cooldownSeconds: 0,
+    cooldownUntil: null,
+    usage: null,
+    usageAgeSeconds: null,
+    hasCapacity: null,
+    selected: false,
+    profile: "/private/profile",
+    ...extra,
+  })
+  const requests: string[] = []
+  const server = Bun.serve({
+    port: 0,
+    fetch(request) {
+      const path = new URL(request.url).pathname
+      requests.push(path)
+      if (path === "/_admin/status") return Response.json({ accounts: [] })
+      if (path === "/_admin/anthropic/status") return new Response(null, { status: 404 })
+      expect(path).toBe("/_admin/antigravity/status")
+      return Response.json({
+        selection: "fill-first",
+        accounts: [
+          cli("active", "Authenticated", {
+            name: "Principal",
+            cooldownSeconds: 30,
+            usage: {
+              observedAt: "2026-12-03T09:44:47.968Z",
+              weekly: { remainingPercent: 99, resetAt: "2026-12-10T09:44:47.000Z" },
+              fiveHour: { remainingPercent: 42.5, resetAt: "2026-12-03T14:44:47.000Z" },
+            },
+            usageAgeSeconds: 12,
+            hasCapacity: true,
+            selected: true,
+          }),
+          cli("empty", "Authenticated", {
+            enabled: false,
+            tier: null,
+            usage: {
+              observedAt: "2026-12-03T09:00:00.000Z",
+              weekly: { remainingPercent: 0, resetAt: null },
+              fiveHour: null,
+            },
+            // Quota observed more than 65 minutes ago is shown, but marked stale.
+            usageAgeSeconds: 3901,
+            hasCapacity: false,
+          }),
+          cli("suspended", "Suspended", { stateReason: "TOS_VIOLATION", stateSince: "2026-12-03T10:00:00.000Z" }),
+          cli("verify", "VerificationRequired", { stateReason: "VALIDATION_REQUIRED" }),
+          cli("age", "Ineligible", { stateReason: "RESTRICTED_AGE" }),
+          cli("login", "ReauthenticationRequired"),
+          // A worker that leaves out everything it does not know.
+          { id: "bare", email: "bare@example.test", enabled: true, authenticationState: "Authenticated" },
+        ],
+      })
+    },
+  })
+  const result = await Effect.runPromise(
+    withProxy(server.url.toString(), read()).pipe(Effect.ensuring(Effect.sync(() => server.stop(true)))),
+  )
+  const out = {
+    enabled: true,
+    plan: "antigravity-cli",
+    planName: "Google AI Pro",
+    authenticated: false,
+    cooldownSeconds: 0,
+    bankedResets: null,
+    fable: null,
+    credits: null,
+    remaining: null,
+    resetAt: null,
+    fiveHourRemaining: null,
+    fiveHourResetAt: null,
+    observedAt: null,
+    stale: true,
+    hasCapacity: null,
+  }
+  // Neither the single-profile route nor the legacy pool is read, so no login shows up twice.
+  expect(requests.toSorted()).toEqual(["/_admin/anthropic/status", "/_admin/antigravity/status", "/_admin/status"])
+  expect(result.google).toEqual({
+    status: "ok",
+    automation: null,
+    accounts: [
+      {
+        ...out,
+        id: "active",
+        name: "Principal",
+        authenticated: true,
+        cooldownSeconds: 30,
+        remaining: 99,
+        resetAt: "2026-12-10T09:44:47.000Z",
+        fiveHourRemaining: 42.5,
+        fiveHourResetAt: "2026-12-03T14:44:47.000Z",
+        observedAt: "2026-12-03T09:44:47.968Z",
+        stale: false,
+        hasCapacity: true,
+      },
+      {
+        ...out,
+        id: "empty",
+        name: "empty@example.test",
+        enabled: false,
+        planName: null,
+        authenticated: true,
+        remaining: 0,
+        observedAt: "2026-12-03T09:00:00.000Z",
+        stale: true,
+        hasCapacity: false,
+      },
+      { ...out, id: "suspended", name: "suspended@example.test", state: "suspended" },
+      { ...out, id: "verify", name: "verify@example.test", state: "verification" },
+      { ...out, id: "age", name: "age@example.test", state: "ineligible", stateReason: "RESTRICTED_AGE" },
+      { ...out, id: "login", name: "login@example.test" },
+      { ...out, id: "bare", name: "bare@example.test", planName: null, authenticated: true },
+    ],
+  })
+  // A lost login keeps the original shape, and only `ineligible` carries the provider's reason.
+  expect(Object.keys(result.google.accounts[5]!)).not.toContain("state")
+  expect(Object.keys(result.google.accounts[2]!)).not.toContain("stateReason")
+  expect(JSON.stringify(result)).not.toContain("private")
+})
+
+test("reports the Antigravity CLI pool as unavailable when the worker fails or answers out of contract", async () => {
+  for (const response of [
+    () => new Response(null, { status: 502 }),
+    () => Response.json({ accounts: [{ id: "one" }] }),
+  ]) {
+    const requests: string[] = []
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const path = new URL(request.url).pathname
+        if (path === "/_admin/status") return Response.json({ accounts: [] })
+        if (path === "/_admin/anthropic/status") return new Response(null, { status: 404 })
+        requests.push(path)
+        if (path === "/_admin/antigravity/status") return response()
+        // The older routes would answer for another login; they must not stand in for a failing pool.
+        return new Response(null, { status: 404 })
+      },
+    })
+    const result = await Effect.runPromise(
+      withProxy(server.url.toString(), read()).pipe(Effect.ensuring(Effect.sync(() => server.stop(true)))),
+    )
+    expect(result.google).toEqual({ status: "unavailable", accounts: [], automation: null })
+    expect(requests).toEqual(["/_admin/antigravity/status"])
   }
 })
 

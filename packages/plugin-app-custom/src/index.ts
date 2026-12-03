@@ -7,6 +7,7 @@ import { registerAppMentions } from "./app-mentions/index.js"
 import { registerNativeApps } from "./native-apps/index.js"
 import { registerDirectories } from "./directories/index.js"
 import { registerSubscriptions } from "./subscriptions/index.js"
+import { registerProxySessions } from "./proxy-sessions/index.js"
 import { registerSessions } from "./sessions/index.js"
 import { registerSnippets } from "./snippets/index.js"
 import { registerWorktrees } from "./worktrees/index.js"
@@ -46,6 +47,7 @@ export default Plugin.define({
       yield* registerNativeApps(ctx)
       yield* registerDirectories(ctx)
       yield* registerSubscriptions(ctx)
+      yield* registerProxySessions(ctx)
       yield* registerCodexSearch(ctx)
       yield* registerSessions(ctx)
       yield* registerSnippets(ctx)

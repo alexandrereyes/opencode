@@ -110,6 +110,25 @@ const CliUsage = Schema.Struct({
   planName: Schema.optional(Schema.NullOr(Schema.String)),
 })
 
+// The `agy` worker's accounts, one CLI profile each.
+const CliStatus = Schema.Struct({
+  accounts: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      name: Schema.optional(Schema.NullOr(Schema.String)),
+      email: Schema.String,
+      enabled: Schema.Boolean,
+      authenticationState: Schema.String,
+      stateReason: Schema.optional(Schema.NullOr(Schema.String)),
+      tier: Schema.optional(Schema.NullOr(Schema.Struct({ name: Schema.optional(Schema.NullOr(Schema.String)) }))),
+      cooldownSeconds: Schema.optional(Schema.NullOr(Schema.Finite)),
+      usage: Schema.optional(Schema.NullOr(CliUsage)),
+      usageAgeSeconds: Schema.optional(Schema.NullOr(Schema.Finite)),
+      hasCapacity: Schema.optional(Schema.NullOr(Schema.Boolean)),
+    }),
+  ),
+})
+
 const GoogleStatus = Schema.Struct({
   accounts: Schema.Array(
     Schema.Struct({
@@ -299,7 +318,42 @@ const readAnthropic = (base: string) =>
 const readGoogle = (base: string) =>
   Effect.gen(function* () {
     const client = yield* HttpClient.HttpClient
-    // Prefer the CLI profile used for inference. Never add it to a legacy pool that may contain the same login.
+    // Prefer the CLI profiles used for inference. Never add them to a legacy pool that may contain the same login.
+    const pool = yield* client.get(`${base}/_admin/antigravity/status`)
+    if (pool.status === 200) {
+      const data = yield* Schema.decodeUnknownEffect(CliStatus)(yield* pool.json)
+      return {
+        status: "ok" as const,
+        automation: null,
+        accounts: data.accounts.map((item): Subscriptions.Account => {
+          const state = ACCOUNT_STATES.get(item.authenticationState)
+          return {
+            id: item.id,
+            name: item.name || item.email,
+            plan: "antigravity-cli",
+            planName: item.tier?.name ?? null,
+            enabled: item.enabled,
+            authenticated: item.authenticationState === "Authenticated",
+            cooldownSeconds: item.cooldownSeconds ?? 0,
+            bankedResets: null,
+            fable: null,
+            credits: null,
+            remaining: item.usage?.weekly?.remainingPercent ?? null,
+            resetAt: item.usage?.weekly?.resetAt ?? null,
+            fiveHourRemaining: item.usage?.fiveHour?.remainingPercent ?? null,
+            fiveHourResetAt: item.usage?.fiveHour?.resetAt ?? null,
+            observedAt: item.usage?.observedAt ?? null,
+            stale: !item.usage || stale(item.usageAgeSeconds ?? null),
+            hasCapacity: item.hasCapacity ?? null,
+            ...(state ? { state } : {}),
+            ...(state === "ineligible" && item.stateReason ? { stateReason: item.stateReason } : {}),
+          }
+        }),
+      }
+    }
+    // Proxies before the account pool answer 404 and report their single profile below; a disabled one answers 503.
+    if (pool.status !== 404 && pool.status !== 503)
+      return { status: "unavailable" as const, accounts: [], automation: null }
     const cli = yield* client.get(`${base}/_admin/antigravity/usage`)
     if (cli.status === 200 || cli.status === 401) {
       const quota = cli.status === 200 ? yield* Schema.decodeUnknownEffect(CliUsage)(yield* cli.json) : null
@@ -380,6 +434,11 @@ const ACCOUNT_STATES = new Map([
   ["Ineligible", "ineligible"],
 ])
 
+// Quota without a known age, or observed more than 65 minutes ago, may no longer hold.
+function stale(age: number | null) {
+  return age === null || age < 0 || age > 65 * 60
+}
+
 // Older proxies omit the automation fields; the client then hides the switch.
 function automation(data: { resetAutomation?: { enabled: boolean } }) {
   return data.resetAutomation ? { enabled: data.resetAutomation.enabled } : null
@@ -420,7 +479,7 @@ function account(
     remaining: item.usage?.weeklyPercent == null ? null : Math.max(0, Math.min(100, 100 - item.usage.weeklyPercent)),
     resetAt: item.usage?.weeklyResetAt ?? null,
     observedAt: item.usage?.observedAt ?? null,
-    stale: item.usageAgeSeconds === null || item.usageAgeSeconds < 0 || item.usageAgeSeconds > 65 * 60,
+    stale: stale(item.usageAgeSeconds),
     hasCapacity: item.usage?.hasCapacity ?? null,
     credits: item.usage?.credits?.balance ?? null,
     ...(state ? { state } : {}),
