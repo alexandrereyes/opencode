@@ -84,3 +84,7 @@ server keys), mark read, archive, bounded output, family shells and virtual-cloc
 `test/tool-opencode-session-read.test.ts` loads the plugin from source and as the minified release bundle, reads durable
 cross-project pages through `tools.sessions.read` and checks that unloading the plugin removes it. `test/watch.test.ts`
 checks the narration under current and former names.
+
+### Delegation through Antigravity
+
+In an ordinary project session, ACP advertises `subagent` and `sessions_create` as direct MCP tools. The Antigravity context hook distinguishes them when both are available: delegated work uses the native `subagent` lifecycle even for another worktree; a request for an independent conversation uses `sessions_create`. The worktree path belongs in the child's task, not in a new root session. This is guidance to the model, not a change to permissions, session creation or the parent of an existing session.

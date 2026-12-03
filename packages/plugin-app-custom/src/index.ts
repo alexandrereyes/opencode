@@ -8,6 +8,7 @@ import { registerNativeApps } from "./native-apps/index.js"
 import { registerDirectories } from "./directories/index.js"
 import { registerSubscriptions } from "./subscriptions/index.js"
 import { registerProxySessions } from "./proxy-sessions/index.js"
+import { registerAntigravity } from "./antigravity/index.js"
 import { registerSessions } from "./sessions/index.js"
 import { registerSnippets } from "./snippets/index.js"
 import { registerWorktrees } from "./worktrees/index.js"
@@ -48,17 +49,6 @@ export default Plugin.define({
       yield* registerDirectories(ctx)
       yield* registerSubscriptions(ctx)
       yield* registerProxySessions(ctx)
-      // The ACP worker advertises client tools through MCP, with their original names and schemas.
-      yield* ctx.session.hook(
-        "experimental.tool.mode",
-        (event) =>
-          Effect.sync(() => {
-            event.direct = true
-          }),
-        {
-          providerID: "antigravity",
-        },
-      )
       yield* registerCodexSearch(ctx)
       yield* registerSessions(ctx)
       yield* registerSnippets(ctx)
@@ -71,6 +61,7 @@ export default Plugin.define({
       yield* registerFamily(ctx)
       yield* registerTranscript(ctx)
       yield* registerMaster(ctx)
+      yield* registerAntigravity(ctx)
       yield* registerVoice(ctx)
       yield* registerSpeech(ctx)
       yield* registerDictation(ctx)
