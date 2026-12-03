@@ -481,6 +481,9 @@ it.effect("auto compaction estimates current content against the buffered prompt
     const grown = { ...input(89_000, contextLimited), messages: [{ ...assistant, content: [tool] }] }
     expect(SessionCompaction.estimateContext(grown)).toBe(90_000)
     expect(yield* due(grown)).toBe(true)
+    const multi = { ...assistant, content: [tool], tokens: { ...assistant.tokens!, context: 12_000 } }
+    expect(SessionCompaction.estimateContext({ ...grown, messages: [multi] })).toBe(13_000)
+    expect(yield* due({ ...grown, messages: [multi] })).toBe(false)
     // A step estimates its prompt once and passes it; compaction decides on that instead of estimating again.
     expect(yield* due(grown, { measured: 0, estimated: 0 })).toBe(false)
     expect(yield* due(input(1_000, contextLimited), { measured: 84_000, estimated: 0 })).toBe(true)

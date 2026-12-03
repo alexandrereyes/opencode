@@ -398,6 +398,7 @@ const mapUsage = (usage: RawUsage | undefined, key: string) => {
       : usage.total_output_tokens + (reasoning ?? 0)
   return new Usage({
     contextTokens: usage.raw_prompt_token ?? input,
+    contextOutputTokens: output,
     inputTokens: input,
     outputTokens: output,
     nonCachedInputTokens: ProviderShared.subtractTokens(input, cached),

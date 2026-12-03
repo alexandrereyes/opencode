@@ -64,6 +64,8 @@ export type FinishReason = Schema.Schema.Type<typeof FinishReason>
 export class Usage extends Schema.Class<Usage>("AI.Usage")({
   /** Effective input size of the final message iteration, when reported; not billed totals. */
   contextTokens: Schema.optional(Schema.Number),
+  /** Output of that final iteration, including reasoning, when distinct from billed output. */
+  contextOutputTokens: Schema.optional(Schema.Number),
   inputTokens: Schema.optional(Schema.Number),
   outputTokens: Schema.optional(Schema.Number),
   nonCachedInputTokens: Schema.optional(Schema.Number),

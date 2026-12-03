@@ -100,6 +100,8 @@ the later customizations listed below; against `de291ab7b` after the 2026-11-22 
 
 ### Remaining customizations
 
+Measured context: AI preserves the final iteration's input and output separately from cumulative consumption. Core records their window as optional `tokens.context` for compaction and native clients, never as additive session usage. Remove this adaptation when upstream persists and uses the final inference window for multi-iteration responses.
+
 Antigravity's ACP bridge uses direct MCP tools. `packages/core/src/session/context.ts` selects the tool snapshot and MCP guidance together, using the provider-scoped `experimental.tool.mode` hook in the Effect and Promise session APIs. `packages/core/src/tool/plugin/opencode.ts` puts the worktree hint on the tool that owns it: tool-free requests and direct-tool sessions must not receive instructions to call `execute`. Retire these adaptations when upstream supports provider-scoped tool discovery and tool-local worktree guidance.
 
 Plugin context extensions. Files: `packages/core/src/plugin/host.ts`;
@@ -256,6 +258,17 @@ prefixes. A new entry also needs its reason and exit condition above; the `#` li
 
 ```text
 # Plugin context extensions (Remaining customizations)
+packages/ai/src/loop.ts
+packages/ai/src/protocols/anthropic-messages.ts
+packages/ai/src/protocols/google-interactions.ts
+packages/ai/src/schema/events.ts
+packages/ai/test/provider/anthropic-compaction.test.ts
+packages/core/src/session/compaction.ts
+packages/core/src/session/usage.ts
+packages/core/test/session-compaction.test.ts
+packages/core/test/session-usage.test.ts
+packages/schema/src/token-usage.ts
+packages/client/src/effect/api/api.ts
 packages/core/src/session/context.ts
 packages/core/src/tool/plugin/opencode.ts
 packages/core/test/session-runner.test.ts

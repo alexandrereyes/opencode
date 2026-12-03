@@ -9,6 +9,9 @@ const finite = (value: number) => (Number.isFinite(value) ? value : 0)
 const safe = (value: number | undefined) => Math.max(0, finite(value ?? 0))
 
 export const tokens = (usage: Usage | undefined): TokenUsage.Info => ({
+  ...(usage?.contextTokens !== undefined && Number.isSafeInteger(usage.contextTokens) && usage.contextTokens > 0
+    ? { context: usage.contextTokens + safe(usage.contextOutputTokens) }
+    : {}),
   input: safe(usage?.nonCachedInputTokens),
   output: safe(usage?.visibleOutputTokens),
   reasoning: safe(usage?.reasoningTokens),

@@ -358,7 +358,7 @@ export const layer = Layer.effect(
       const ceiling = calculateCeiling(context.model.limit, settings.buffer)
       const estimate = given ?? estimatePrompt(context)
       const first = context.messages.find((message) => hasMeasuredPrompt(message, context.model.ref))
-      const cycleStart = first?.type === "assistant" && first.tokens ? promptTokens(first.tokens) : 0
+      const cycleStart = first?.type === "assistant" && first.tokens ? (first.tokens.context ?? promptTokens(first.tokens)) : 0
       if (total(estimate) < ceiling - Math.min(PRECOMPUTE_LEAD, (ceiling - cycleStart) / 2)) return
 
       const anchorIndex = context.messages.findLastIndex((message) => hasMeasuredPrompt(message, context.model.ref))
@@ -1138,7 +1138,7 @@ export const estimatePrompt = (context: SessionContext.Loaded): Estimate => {
 
   const tokens = anchor.tokens
   return {
-    measured: tokens.input + tokens.cache.read + tokens.cache.write + tokens.output + tokens.reasoning,
+    measured: tokens.context ?? (promptTokens(tokens) + tokens.output + tokens.reasoning),
     estimated: unmeasured.reduce((sum, message) => sum + estimateMessage(message), 0),
   }
 }
@@ -1182,7 +1182,7 @@ const hasMeasuredPrompt = (message: SessionMessage.Info, model: SessionContext.L
   message.model.providerID === model.providerID &&
   !message.error &&
   message.tokens !== undefined &&
-  promptTokens(message.tokens) > 0
+  (message.tokens.context ?? promptTokens(message.tokens)) > 0
 
 /** The prompt size, only while the model, variant and agent that were measured still match; they shape the request. */
 const measuredPrompt = (context: SessionContext.Loaded) => {

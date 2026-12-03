@@ -1117,6 +1117,7 @@ const mapUsage = (
   return new Usage({
     inputTokens,
     outputTokens,
+    contextOutputTokens: last?.type === "message" ? last.output_tokens : undefined,
     contextTokens:
       last?.type === "message"
         ? ProviderShared.sumTokens(
@@ -1153,6 +1154,7 @@ const mergeUsage = (left: Usage | undefined, right: Usage | undefined, providerM
     inputTokens,
     outputTokens,
     contextTokens: right.contextTokens ?? left.contextTokens,
+    contextOutputTokens: right.contextOutputTokens ?? left.contextOutputTokens,
     nonCachedInputTokens,
     cacheReadInputTokens,
     cacheWriteInputTokens,

@@ -12,6 +12,11 @@ const costs = [
   },
 ]
 
+test("keeps the last inference window separate from multi-inference consumption", () => {
+  const usage = new Usage({ nonCachedInputTokens: 111837, cacheReadInputTokens: 856298, outputTokens: 16905, contextTokens: 103650, contextOutputTokens: 507 })
+  expect(SessionUsage.record(usage, costs).tokens).toEqual({ input: 111837, output: 16905, reasoning: 0, cache: { read: 856298, write: 0 }, context: 104157 })
+})
+
 test("prices the tokens from the catalog when the endpoint reports no cost", () => {
   expect(SessionUsage.record(new Usage({ nonCachedInputTokens: 1_000_000 }), costs).cost).toBe(Money.USD.make(1))
 })

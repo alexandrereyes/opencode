@@ -137,6 +137,7 @@ for (const model of [
           expect(first.usage?.outputTokens).toBe(1005)
           expect(first.usage?.totalTokens).toBe(52015)
           expect(first.usage?.contextTokens).toBe(1000)
+          expect(first.usage?.contextOutputTokens).toBe(5)
           const codec = Schema.fromJsonString(Message)
           const message = Schema.decodeSync(codec)(Schema.encodeSync(codec)(first.message))
           yield* LLMClient.generate({

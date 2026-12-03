@@ -58,6 +58,7 @@ export type SessionMessageID = string
 export type MoneyUSD = number
 
 export type TokenUsageInfo = {
+  context?: number
   input: number
   output: number
   reasoning: number
@@ -3918,6 +3919,7 @@ export type ExperimentalSessionImportInput = {
     readonly model?: { readonly id: string; readonly providerID: string; readonly variant?: string }
     readonly cost: number
     readonly tokens: {
+      readonly context?: number
       readonly input: number
       readonly output: number
       readonly reasoning: number

@@ -325,6 +325,7 @@ export type SessionGenerateInput = { readonly sessionID: Session.ID; readonly pr
 export type SessionGenerateOutput = {
   readonly text: string
   readonly tokens: {
+    readonly context?: number | undefined
     readonly input: number
     readonly output: number
     readonly reasoning: number
@@ -499,6 +500,7 @@ export type ExperimentalSessionStatsOutput = {
   readonly prompts: number
   readonly steps: number
   readonly tokens: {
+    readonly context?: number | undefined
     readonly input: number
     readonly output: number
     readonly reasoning: number
@@ -540,6 +542,7 @@ export type ExperimentalSessionStatsOutput = {
     readonly model: Model.Ref
     readonly steps: number
     readonly tokens: {
+      readonly context?: number | undefined
       readonly input: number
       readonly output: number
       readonly reasoning: number
@@ -1026,6 +1029,7 @@ export type ExperimentalSessionLogOutput =
             readonly native?: SessionMessage.Native | undefined
             readonly cost: Money.USD
             readonly tokens: {
+              readonly context?: number | undefined
               readonly input: number
               readonly output: number
               readonly reasoning: number
@@ -1060,6 +1064,7 @@ export type ExperimentalSessionLogOutput =
             readonly cost?: Money.USD | undefined
             readonly tokens?:
               | {
+                  readonly context?: number | undefined
                   readonly input: number
                   readonly output: number
                   readonly reasoning: number
@@ -1326,6 +1331,7 @@ export type ExperimentalSessionLogOutput =
             readonly cost?: Money.USD | undefined
             readonly tokens?:
               | {
+                  readonly context?: number | undefined
                   readonly input: number
                   readonly output: number
                   readonly reasoning: number
@@ -1357,6 +1363,7 @@ export type ExperimentalSessionLogOutput =
             readonly cost?: Money.USD | undefined
             readonly tokens?:
               | {
+                  readonly context?: number | undefined
                   readonly input: number
                   readonly output: number
                   readonly reasoning: number
@@ -1412,6 +1419,7 @@ export type ExperimentalSessionLogOutput =
             readonly source: "title" | "compaction" | "generate"
             readonly cost: Money.USD
             readonly tokens: {
+              readonly context?: number | undefined
               readonly input: number
               readonly output: number
               readonly reasoning: number
