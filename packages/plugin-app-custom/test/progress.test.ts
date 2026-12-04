@@ -377,7 +377,9 @@ test("a push that does not fit drops the rows' current item before any row or ti
       sessionID: `ses_a${index}`,
       title: "a".repeat(80),
       project: "p".repeat(40),
-      directory: "/".repeat(400),
+      // No slashes: ActivityKit's encoder writes each as `\/`, a second budget that would also cost a row here. That
+      // rule is covered by "ActivityKit's escaped slashes still require trimming" in unified-summary.test.ts.
+      directory: "d".repeat(400),
       kind: "question" as const,
       since: T,
       text: "q".repeat(120),
