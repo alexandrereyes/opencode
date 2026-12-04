@@ -24,7 +24,7 @@ it.live(
       const proxy = Bun.serve({
         port: 0,
         fetch: (request) =>
-          ["/_admin/anthropic/status", "/_admin/google/status"].includes(new URL(request.url).pathname)
+          new URL(request.url).pathname !== "/_admin/status"
             ? new Response(null, { status: 404 })
             : Response.json({
                 accounts: [
