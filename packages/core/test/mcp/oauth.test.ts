@@ -404,6 +404,23 @@ const signIns: ReadonlyArray<{
       }),
   },
   {
+    // Google issues a refresh token again only with prompt=consent, which the flow never sends.
+    name: "adds configured authorization parameters without replacing the flow's own",
+    run: (server) =>
+      Effect.gen(function* () {
+        const { sent } = yield* signIn(server.url, {
+          client_id: "client",
+          scope: "read",
+          authorization_params: { access_type: "offline", prompt: "consent", client_id: "other", scope: "all" },
+        })
+        expect([sent.searchParams.get("access_type"), sent.searchParams.get("prompt")]).toEqual(["offline", "consent"])
+        expect([sent.searchParams.getAll("client_id"), sent.searchParams.getAll("scope")]).toEqual([
+          ["client"],
+          ["read"],
+        ])
+      }),
+  },
+  {
     name: "forwards iss from the redirect to a server that advertises it",
     server: { metadata: { authorization_response_iss_parameter_supported: true } },
     run: (server) =>
@@ -851,6 +868,32 @@ describe("MCP OAuth refresh", () => {
     const exit = await connect(provider, server.url).finally(() => server.server.stop(true))
     expect(failure(exit)).toBeInstanceOf(McpClient.NeedsAuthError)
     expect(server.state.paths.every((item) => item === "/mcp")).toBe(true)
+  })
+
+  test("reports needs_auth before calling a server with a pre-registered client and no credential", async () => {
+    // Google Workspace answers initialize and tools/list without a token, so it would show as connected.
+    let requests = 0
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        requests++
+        return mcp(request)
+      },
+    })
+    const url = `${server.url.origin}/mcp`
+    const provider = (oauth?: ConfigMCP.OAuth) =>
+      Effect.runPromise(
+        McpOAuth.connectProvider({ server: "test", target: target(remote(url, oauth)), credential: undefined }).pipe(
+          Effect.provideService(Credential.Service, memoryCredentials()),
+        ),
+      )
+    const registered = await connect(await provider({ client_id: "client" }), url)
+    const before = requests
+    // Without a pre-registered client the server still connects anonymously.
+    const anonymous = await connect(await provider(), url, remote(url)).finally(() => server.stop(true))
+    expect(failure(registered)).toBeInstanceOf(McpClient.NeedsAuthError)
+    expect(before).toBe(0)
+    expect(Exit.isSuccess(anonymous)).toBe(true)
   })
 
   test("leaves tokens with time left, without a lifetime, or saved without discovery to the 401", async () => {
