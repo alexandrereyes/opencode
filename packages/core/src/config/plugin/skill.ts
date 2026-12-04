@@ -47,6 +47,19 @@ const sourceWatches = Effect.fnUntraced(function* () {
     /** Drops a watch for a target that disappeared, so its re-creation is watched again. */
     forget: (type: "file" | "directory", target: string) => FiberMap.remove(watches, key(type, target)),
     clear: FiberMap.clear(watches),
+    /**
+     * Drops the watches outside `targets` and leaves the others running. Releasing a native watch stops it, so
+     * restarting every watch on each rescan turns a burst of events into a watcher storm.
+     */
+    retain: (type: "file" | "directory", targets: Iterable<string>) =>
+      Effect.suspend(() => {
+        const kept = new Set(Array.from(targets, (target) => key(type, target)))
+        return Effect.forEach(
+          Array.from(watches, ([item]) => item).filter((item) => !kept.has(item)),
+          (item) => FiberMap.remove(watches, item),
+          { discard: true },
+        )
+      }),
     /** Feeds one change into the rescan pipeline. */
     publish: (file: string) => PubSub.publish(changes, file).pipe(Effect.asVoid),
     /** Serializes rescans so two config updates cannot interleave their watch sets. */
@@ -242,13 +255,15 @@ export const CompatibilityPlugin = define({
 
     const refresh = Effect.fn("ConfigCompatibilityPlugin.refresh")(
       function* () {
-        yield* sources.clear
         const roots = yield* compatibility()
         const directories = [...roots.claude, ...roots.agents].map((root) => path.join(root, "skills"))
         const loaded = new Map<Skill.ID, Skill.Info>()
+        const watched = new Set<string>()
         for (const directory of directories) {
           const resolved = yield* fs.realPath(directory).pipe(Effect.orElseSucceed(() => undefined))
-          if (!resolved) continue
+          // Claude and agents roots may resolve to the same skills directory; scan it once.
+          if (!resolved || watched.has(resolved)) continue
+          watched.add(resolved)
           yield* sources.watch(resolved, "directory")
           for (const filepath of yield* SkillScan.scan(resolved)) {
             const content = yield* fs.readFileStringSafe(filepath).pipe(Effect.orElseSucceed(() => undefined))
@@ -257,12 +272,19 @@ export const CompatibilityPlugin = define({
             if (parsed._tag === "Parsed") loaded.set(parsed.skill.id, parsed.skill)
           }
         }
-        skills.splice(0, skills.length, ...loaded.values())
+        yield* sources.retain("directory", watched)
+        const next = Array.from(loaded.values())
+        if (isDeepStrictEqual(skills, next)) return false
+        skills.splice(0, skills.length, ...next)
+        return true
       },
       (effect) => sources.serialized(effect),
     )
 
-    yield* sources.rescan(() => refresh().pipe(Effect.andThen(ctx.skill.reload())))
+    // Every Location runs this plugin, so a rescan that found the same skills must not notify them all.
+    yield* sources.rescan(() =>
+      refresh().pipe(Effect.flatMap((changed) => (changed ? ctx.skill.reload() : Effect.void))),
+    )
     yield* config.changes().pipe(
       Stream.filterEffect((update) =>
         Effect.map(compatibility(), (roots) => isCompatibilitySource(roots, update.path)),

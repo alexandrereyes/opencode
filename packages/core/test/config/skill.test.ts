@@ -598,4 +598,64 @@ describe("ConfigSkillPlugin.Plugin", () => {
       ),
     ),
   )
+
+  // A burst used to restart every native watch and notify every Location once per rescan, which froze a
+  // server with many Locations open.
+  it.effect("keeps compatibility watches and skips the reload when a burst leaves the skills unchanged", () =>
+    Effect.acquireDisposable(Effect.promise(() => tmpdir())).pipe(
+      Effect.flatMap((tmp) => {
+        const root = AbsolutePath.make(path.join(tmp.path, ".agents"))
+        const skills = path.join(root, "skills")
+        return Effect.gen(function* () {
+          yield* Effect.promise(async () => {
+            await fs.mkdir(path.join(skills, "review"), { recursive: true })
+            await write(skills, "review", "Initial")
+          })
+          const service = yield* Skill.Service
+          const watcher = yield* Watcher.Test
+          const config = yield* Config.Test
+          let reloads = 0
+          yield* ConfigSkillPlugin.CompatibilityPlugin.effect(
+            host({
+              skill: {
+                list: () => Effect.die("unused skill.list"),
+                transform: service.transform,
+                reload: () => service.reload().pipe(Effect.tap(() => Effect.sync(() => reloads++))),
+              },
+            }),
+          )
+          const description = service
+            .list()
+            .pipe(Effect.map((items) => items.find((item) => item.id === "review")?.description))
+          const burst = Effect.forEach(
+            Array.from({ length: 5 }),
+            () => config.emitChange({ type: "update", path: root }),
+            { discard: true },
+          )
+          yield* drain
+          // The Claude and agents roots resolve to one directory: one watch.
+          const watch = [{ path: skills, type: "directory" as const, ignore: SkillScan.ignore.toSorted() }]
+          expect(yield* watcher.subscriptions()).toEqual(watch)
+          expect(yield* description).toBe("Initial")
+
+          yield* burst
+          yield* drain
+          expect(reloads).toBe(0)
+
+          yield* Effect.promise(() => write(skills, "review", "Updated"))
+          yield* burst
+          yield* advance(() => reloads >= 1)
+          yield* drain
+          expect(reloads).toBe(1)
+          expect(yield* description).toBe("Updated")
+          // Still the first native watch, and it still delivers changes.
+          expect(yield* watcher.subscriptions()).toEqual(watch)
+          yield* Effect.promise(() => write(skills, "review", "Watched"))
+          yield* watcher.emit({ type: "update", path: path.join(skills, "review", "SKILL.md") })
+          yield* advance(() => reloads >= 2)
+          expect(yield* description).toBe("Watched")
+        }).pipe(Effect.provide(Config.testLayer([], { claude: [root], agents: [root] })))
+      }),
+    ),
+  )
 })
