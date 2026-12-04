@@ -2,6 +2,8 @@ import { describe, expect, test } from "bun:test"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { PluginHooks } from "@opencode/core/plugin/hooks"
 import { Tool as ToolRegistry } from "@opencode/core/tool"
+import { Model } from "@opencode/schema/model"
+import { Provider } from "@opencode/schema/provider"
 import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -10,7 +12,7 @@ import { TestClock } from "effect/testing"
 import { it, testEffect } from "../../core/test/lib/effect"
 import { executeTool, registerToolPlugin, toolIdentity, toolNodeReplacements } from "../../core/test/lib/tool"
 import type { HandoffPage, Look } from "../src/browser-handoff/card"
-import { handOffContent, handOffValue } from "../src/browser-handoff/challenge"
+import { captchaInstruction, handOffContent, handOffValue } from "../src/browser-handoff/challenge"
 import {
   handoffDescription,
   makeHandoffExecute,
@@ -280,7 +282,7 @@ const pluginNode = LayerNode.make({
       const hooks = yield* PluginHooks.Service
       yield* registerToolPlugin(
         { id: "custom", effect: (ctx) => registerHandoffTool(ctx, fake.page) },
-        {},
+        { session: { hook: (name, callback) => hooks.register("session", name, callback) } },
         (name, callback) => hooks.register("tool", name, callback),
       )
     }),
@@ -320,6 +322,33 @@ const call = (id: string, name: string, input: unknown) => ({
   ...toolIdentity,
   call: { type: "tool-call" as const, id, name, input },
 })
+
+registry.live(
+  "a request that offers browse's tools, directly or in Code Mode, carries the captcha rule; others do not",
+  () =>
+    Effect.gen(function* () {
+      const hooks = yield* PluginHooks.Service
+      const texts = (tools: Record<string, { description: string; input: {} }>) =>
+        hooks
+          .trigger("session", "context", {
+            sessionID,
+            agent: toolIdentity.agent,
+            model: { providerID: Provider.ID.make("test"), id: Model.ID.make("test") },
+            system: [],
+            messages: [],
+            options: {},
+            tools,
+          })
+          .pipe(Effect.map((event) => event.system.map((part) => part.text)))
+      const tool = { description: "", input: {} }
+      // Code Mode without browse's tools registered, and direct tools that are not browse's.
+      expect(yield* texts({ execute: tool, shell: tool })).toEqual([])
+      expect(yield* texts({ browse_click: tool })).toEqual([captchaInstruction])
+      yield* browseTools
+      expect(yield* texts({ execute: tool })).toEqual([captchaInstruction])
+      expect(yield* texts({ shell: tool, browser_open: tool })).toEqual([])
+    }),
+)
 
 registry.live("browse's handoff runs in the plugin, never on the relay, as a direct call and inside Code Mode", () =>
   Effect.gen(function* () {

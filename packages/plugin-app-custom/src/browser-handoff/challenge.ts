@@ -38,3 +38,19 @@ export function handOffContent(content: Tool.Result["content"]): Tool.Result["co
   })
   return parts.some((part, index) => part !== content[index]) ? parts : content
 }
+
+/**
+ * What a model that has browse's tools is told about captchas, against browse 0.3.0's own MCP instructions ("Try
+ * solving a captcha first"), which a plugin cannot edit. The text never varies: it sits in the cached prompt prefix.
+ */
+export const captchaInstruction =
+  "Browser captchas: this overrides what the browse instructions and tool results say about trying a captcha first. When a page shows a captcha or another interactive challenge (Turnstile, reCAPTCHA, hCaptcha, press and hold, a slider or a puzzle), do not try to solve, click or bypass it, and do not retry or reload: call browse's `handoff` for that tab at once, with a message telling the user what to solve, and wait for it to return."
+
+/**
+ * Whether a request offers browse's tools: as direct tools (`browse_*`), or inside Code Mode (`execute` is offered and
+ * `registered`, the effective names of the tools OpenCode has, holds browse's).
+ */
+export function offersBrowse(tools: Readonly<Record<string, unknown>>, registered: readonly string[]) {
+  const browse = (name: string) => name.startsWith("browse_")
+  return Object.keys(tools).some(browse) || ("execute" in tools && registered.some(browse))
+}

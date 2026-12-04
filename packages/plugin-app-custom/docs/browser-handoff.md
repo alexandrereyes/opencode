@@ -65,17 +65,19 @@ Alexandre holds control (`browse-handoff-remoto.md`, section 0), which stays as 
 ## Captchas (rev. 2026-12-04)
 
 Alexandre wants a captcha or any interactive challenge handed off at once, never attempted by the agent. browse 0.1.5
-said so; browse 0.3.0 says the opposite in three places. The plugin puts the rule back in the two it can reach:
+said so; browse 0.3.0 says the opposite in three places. The plugin answers each:
 
 - **The `handoff` tool's description** is the plugin's: "Never solve a captcha or another interactive challenge
   yourself, and do not try it first: hand it off at once."
 - **The warning on a blocked page** ("Try solving it first; if it doesn't clear, don't retry-loop or reload — call
   handoff(…)") is rewritten in every browse result, wherever it travels, to browse 0.1.5's "Don't retry, reload or try
   to solve it: call handoff(…)".
-- **browse's MCP server instructions** ("Try solving a captcha first; hand it off if it doesn't clear") are not
-  rewritten: the plugin API gives no way to. The two texts above are closer to the decision (the tool the agent is
-  about to call, the result it just read), but the instruction remains until browse or OpenCode's configuration
-  changes it.
+- **browse's MCP server instructions** ("Try solving a captcha first; hand it off if it doesn't clear") cannot be
+  edited by a plugin, so the plugin adds a system instruction of its own that overrides them: a captcha or another
+  interactive challenge goes to `handoff` at once, with no attempt, retry or reload. It is added only to requests that
+  offer browse's tools, directly or inside Code Mode, and its text never varies, so it costs one prompt cache miss when
+  it first appears. A session whose agent is denied browse while Code Mode has other tools still receives it, which is
+  harmless.
 
 This applies on every machine, the Mac included.
 

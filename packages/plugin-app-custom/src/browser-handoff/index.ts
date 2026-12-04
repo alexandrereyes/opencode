@@ -1,4 +1,5 @@
 import { Session } from "@opencode/schema/session"
+import type { SessionContext } from "@opencode/plugin/effect/session"
 import type { ToolDomain } from "@opencode/plugin/effect/tool"
 import { Tool } from "@opencode/schema/tool"
 import { Effect, Scope, Stream } from "effect"
@@ -8,7 +9,7 @@ import { hubSettings, makeHubClient, type HubClient } from "../resources/supervi
 import { relayEndpoint, type TabRef } from "../resources/adapters/browse-relay.js"
 import { browseName, browseOwner } from "./calls.js"
 import { relayPage, type HandoffPage } from "./card.js"
-import { handOffContent, handOffValue } from "./challenge.js"
+import { captchaInstruction, handOffContent, handOffValue, offersBrowse } from "./challenge.js"
 import { detect } from "./detect.js"
 import { limits, sharedRegistry, wire, type Entry, type Registry } from "./registry.js"
 import { BrowserHandoffs } from "./rpc.js"
@@ -361,6 +362,22 @@ export const registerHandoffTool = Effect.fn("BrowserHandoffs.registerTool")(fun
     })
   yield* settle(patchPolling.times).pipe(Effect.forkScoped)
   yield* ctx.session.hook("context", () => Effect.asVoid(ensurePatched))
+  // The captcha rule for every request that offers browse's tools, the same hooks core's own tool notes use.
+  const instruct = (event: { readonly tools: Readonly<Record<string, unknown>>; system: SessionContext["system"] }) =>
+    Effect.gen(function* () {
+      const registered = yield* ctx.tool.list()
+      if (
+        !offersBrowse(
+          event.tools,
+          registered.map((tool) => tool.id),
+        )
+      )
+        return
+      event.system.push({ type: "text", text: captchaInstruction })
+    })
+  yield* ctx.session.hook("context", instruct)
+  yield* ctx.session.hook("compaction", instruct)
+  yield* ctx.session.hook("generate", instruct)
   yield* ctx.tool.hook("execute.before", (event) =>
     Effect.gen(function* () {
       const name = browseName(event.tool)
