@@ -87,7 +87,13 @@ test("the card's host is OPENCODE_HOST_NAME when the deployment sets it", async 
   expect(await Effect.runPromise(hostName("x".repeat(60)))).toHaveLength(40)
   const fallback = await Effect.runPromise(hostName(""))
   expect(fallback.trim().length).toBeGreaterThan(0)
-  expect(await Effect.runPromise(hostName(undefined))).toBe(fallback)
+  const inherited = process.env.OPENCODE_HOST_NAME
+  delete process.env.OPENCODE_HOST_NAME
+  try {
+    expect(await Effect.runPromise(hostName())).toBe(fallback)
+  } finally {
+    if (inherited !== undefined) process.env.OPENCODE_HOST_NAME = inherited
+  }
 })
 
 test("status precedence: question beats permission, failed beats working, and child requests count for the root", async () => {
