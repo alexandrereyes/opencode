@@ -31,7 +31,9 @@ export const Info = Schema.Struct({
   slash: Schema.Boolean.pipe(optional),
   autoinvoke: Schema.Boolean.pipe(optional),
   path: AbsolutePath,
-  content: Schema.String,
+  content: Schema.String.annotate({
+    description: "The SKILL.md body. Empty for a skill whose body loads on demand, such as an MCP skill.",
+  }),
 }).annotate({ identifier: "Skill.Info" })
 
 const Updated = ephemeral({ type: "skill.updated", schema: {} })

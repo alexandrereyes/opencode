@@ -12,11 +12,13 @@ import { MessageDecodeError } from "./error.js"
 import { SessionMessage } from "./message.js"
 import { Session } from "@opencode/schema/session"
 import { SessionMessageTable, SessionTable } from "./sql.js"
+import { SessionInbox } from "./inbox.js"
 import { fromRow } from "./info.js"
 import { EventTable } from "../event/sql.js"
 import { Event } from "@opencode/schema/event"
 import { SessionEvent } from "@opencode/schema/session-event"
 import { SessionScan } from "@opencode/schema/session-scan"
+import { LiveToolMetadata } from "./runner/live-tool-metadata.js"
 
 const ListInputBase = {
   workspaceID: Workspace.ID.pipe(Schema.optional),
@@ -95,7 +97,7 @@ export interface Interface {
    */
   readonly claim: (sessionID: Session.ID) => Effect.Effect<void>
   /** Releases the claim and resets resume accounting. Terminal events call this on commit. */
-  readonly release: (sessionID: Session.ID) => Effect.Effect<void>
+  readonly release: (sessionID: Session.ID, wakeThroughSeq?: number) => Effect.Effect<void>
   /**
    * Release abandoned claims when the child's parent was deleted.
    */
@@ -253,10 +255,14 @@ const layer = Layer.effect(
         return { data, next: rows.length > limit ? data.at(-1)?.session.id : undefined }
       }),
       messages: Effect.fn("SessionStore.messages")(function* (input) {
-        return yield* SessionHistory.decodeMessageRows(db, yield* messageRows(input))
+        return (yield* SessionHistory.decodeMessageRows(db, yield* messageRows(input))).map((message) =>
+          LiveToolMetadata.overlay(message),
+        )
       }),
       messagesWithRefs: Effect.fn("SessionStore.messagesWithRefs")(function* (input) {
-        return yield* SessionHistory.decodeMessageRowsWithRefs(db, yield* messageRows(input))
+        return (yield* SessionHistory.decodeMessageRowsWithRefs(db, yield* messageRows(input))).map(
+          LiveToolMetadata.overlay,
+        )
       }),
       context: Effect.fn("SessionStore.context")((sessionID) => SessionHistory.load(db, sessionID, "latest")),
       lastAssistantAfter: Effect.fn("SessionStore.lastAssistantAfter")(function* (input) {
@@ -289,13 +295,13 @@ const layer = Layer.effect(
         const row = yield* messageRow(messageID)
         if (!row) return undefined
         const [message] = yield* SessionHistory.decodeMessageRows(db, [row]).pipe(Effect.orDie)
-        return message && { sessionID: row.session_id, message }
+        return message && { sessionID: row.session_id, message: LiveToolMetadata.overlay(message) }
       }),
       messageWithRefs: Effect.fn("SessionStore.messageWithRefs")(function* (messageID) {
         const row = yield* messageRow(messageID)
         if (!row) return undefined
         const [message] = yield* SessionHistory.decodeMessageRowsWithRefs(db, [row]).pipe(Effect.orDie)
-        return message && { sessionID: row.session_id, message }
+        return message && { sessionID: row.session_id, message: LiveToolMetadata.overlay(message) }
       }),
       listSuspended: Effect.fn("SessionStore.listSuspended")(function* () {
         return yield* db
@@ -320,7 +326,10 @@ const layer = Layer.effect(
           .run()
           .pipe(Effect.orDie)
       }),
-      release: Effect.fn("SessionStore.release")(function* (sessionID) {
+      release: Effect.fn("SessionStore.release")(function* (sessionID, wakeThroughSeq) {
+        // A terminal retires wakes this execution started with. A later admission may
+        // have rung the doorbell during settlement and still need a successor.
+        if (wakeThroughSeq !== undefined) yield* SessionInbox.retireWakes(db, sessionID, wakeThroughSeq)
         yield* db
           .update(SessionTable)
           .set({ time_suspended: null, resume_attempts: 0, time_updated: sql`${SessionTable.time_updated}` })

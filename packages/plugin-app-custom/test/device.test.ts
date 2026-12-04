@@ -7,6 +7,7 @@ import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
 import { it } from "../../core/test/lib/effect"
+import { noToolCalls } from "../../core/test/lib/tool"
 import { configureMaster, instructions, limits, makeDevice, registerTools } from "../src/device"
 import { Device } from "../src/device/rpc"
 import { agentID, configureAgent } from "../src/master"
@@ -188,6 +189,7 @@ it.effect("the tools are direct, open to any agent, and attach images as tool fi
       messageID: SessionMessage.ID.make("msg_test"),
       id: Tool.CallID.make("call_test"),
       progress: () => Effect.void,
+      tool: noToolCalls,
     }
     yield* node.device.attach(iphone)
     const status = yield* tools.get("iphone_status")!.execute({}, build)

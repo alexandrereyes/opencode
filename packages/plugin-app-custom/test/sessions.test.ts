@@ -12,6 +12,7 @@ import { Form } from "@opencode/schema/form"
 import { SessionInbox } from "@opencode/schema/session-inbox"
 import { TestClock } from "effect/testing"
 import { it } from "../../core/test/lib/effect"
+import { noToolCalls } from "../../core/test/lib/tool"
 import type { PendingSnapshot } from "@opencode/plugin/effect/request"
 import type { BackgroundJob } from "@opencode/plugin/effect/job"
 import { Preferences } from "../src/preferences/rpc"
@@ -374,6 +375,7 @@ function fixture(
       messageID: SessionMessage.ID.make("msg_master"),
       id: Tool.CallID.make("call"),
       progress: () => Effect.void,
+      tool: noToolCalls,
     })
   }
   const run = (name: string, value: unknown, as?: { agent?: Agent.ID; sessionID?: Session.ID }) =>

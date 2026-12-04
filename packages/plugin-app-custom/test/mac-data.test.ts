@@ -7,6 +7,7 @@ import { Session } from "@opencode/schema/session"
 import { SessionMessage } from "@opencode/schema/session-message"
 import { Tool } from "@opencode/schema/tool"
 import { it } from "../../core/test/lib/effect"
+import { noToolCalls } from "../../core/test/lib/tool"
 import { limits, makeMac, Output, registerTools, toolName } from "../src/mac-data"
 import { MacData } from "../src/mac-data/rpc"
 import { storage } from "./fixture/storage"
@@ -28,6 +29,7 @@ const build: Tool.Context = {
   messageID: SessionMessage.ID.make("msg_build"),
   id: Tool.CallID.make("call"),
   progress: () => Effect.void,
+  tool: noToolCalls,
 }
 
 /** Runs the tool through one Location while the Mac attached through another answers `reply`. */

@@ -26,7 +26,7 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
     return handlers
       .handle(
         "mcp.list",
-        Effect.fn(function* () {
+        Effect.fnUntraced(function* () {
           yield* Plugin.awaitActivation
           const service = yield* Mcp.Service
           return yield* response(service.servers())
@@ -34,7 +34,7 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
       )
       .handle(
         "mcp.add",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           yield* Plugin.awaitActivation
           const service = yield* Mcp.Service
           yield* service.add(ctx.params.server, ctx.payload.config)
@@ -43,7 +43,7 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
       )
       .handle(
         "mcp.remove",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           yield* Plugin.awaitActivation
           const service = yield* Mcp.Service
           yield* notFound(service.remove(ctx.params.server))
@@ -52,7 +52,7 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
       )
       .handle(
         "mcp.connect",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           yield* Plugin.awaitActivation
           const service = yield* Mcp.Service
           yield* notFound(service.connect(ctx.params.server))
@@ -61,7 +61,7 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
       )
       .handle(
         "mcp.disconnect",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           yield* Plugin.awaitActivation
           const service = yield* Mcp.Service
           yield* notFound(service.disconnect(ctx.params.server))
@@ -70,7 +70,7 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
       )
       .handle(
         "mcp.resource.catalog",
-        Effect.fn(function* () {
+        Effect.fnUntraced(function* () {
           yield* Plugin.awaitActivation
           const service = yield* Mcp.Service
           return yield* response(service.resourceCatalog())
@@ -78,7 +78,7 @@ export const McpHandler = HttpApiBuilder.group(Api, "server.mcp", (handlers) =>
       )
       .handle(
         "mcp.clientToken",
-        Effect.fn(function* (ctx) {
+        Effect.fnUntraced(function* (ctx) {
           // The custom header forces a CORS preflight, so cross-origin pages cannot mint tickets.
           if (
             ctx.headers[PTY_CONNECT_TOKEN_HEADER] !== PTY_CONNECT_TOKEN_HEADER_VALUE ||

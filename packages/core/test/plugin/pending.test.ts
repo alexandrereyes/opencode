@@ -1,6 +1,7 @@
 import { expect } from "bun:test"
 import { Context, Deferred, Effect, Exit, Fiber, Layer } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Automation } from "@opencode/core/automation"
 import { Bus } from "@opencode/core/bus"
 import { Job } from "@opencode/core/job"
 import { KV } from "@opencode/core/kv"
@@ -14,6 +15,8 @@ import { LocationServiceMap } from "@opencode/core/location-service-map"
 import { LocationWatcher } from "@opencode/core/filesystem/location-watcher"
 import { Form } from "@opencode/core/form"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { PushList } from "@opencode/core/push/list"
+import { PushSender } from "@opencode/core/push/sender"
 import { Session } from "@opencode/core/session"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Global } from "@opencode/util/global"
@@ -39,6 +42,9 @@ for (const failure of ["defect", "interrupt"] as const) {
           InstructionEntry.node,
           PersistentPty.node,
           Worktree.node,
+          Automation.node,
+          PushList.node,
+          PushSender.node,
         ]),
         [
           Global.node.replace(tempGlobalLayer),

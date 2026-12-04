@@ -7,6 +7,7 @@ import { GrepTool } from "@opencode/core/tool/plugin/grep"
 import { ShellTool } from "@opencode/core/tool/plugin/shell"
 import { Tool } from "@opencode/schema/tool"
 import { describeTools, fields } from "../src/tool-descriptions/index"
+import { noToolCalls } from "../../core/test/lib/tool"
 
 /** The three tools as the core registers them, with an executor that only reports the input it received. */
 const received: unknown[] = []
@@ -23,6 +24,7 @@ const tools = {
   execute: {
     ...CodeModeTool.create(
       { tools: new Map() },
+      CodeModeTool.plain,
       () => Effect.die("unused"),
       Effect.runSync(Permission.Service.pipe(Effect.provide(Layer.mock(Permission.Service, {})))),
     ),
@@ -91,6 +93,7 @@ test("the tools accept a call with the description and run without it, and one w
     messageID: "msg_test" as never,
     id: Tool.CallID.make("call_test"),
     progress: () => Effect.void,
+    tool: noToolCalls,
   }
   received.length = 0
   const description = "Conferindo o estado do repositório"

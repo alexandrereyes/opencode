@@ -16,6 +16,7 @@ import type { MCPDomain } from "./mcp.js"
 import type { ModelDomain } from "./model.js"
 import type { PermissionDomain } from "./permission.js"
 import type { ProviderDomain } from "./provider.js"
+import type { ExperimentalPushDomain } from "./push.js"
 import type { ReferenceDomain } from "./reference.js"
 import type { RequestDomain } from "./request.js"
 import type { RpcDomain } from "./rpc.js"
@@ -48,6 +49,10 @@ export interface Context {
       }) => Stream.Stream<string, { readonly _tag: string; readonly message: string }>
     }
     readonly artifact: ExperimentalArtifactDomain
+    /** Create, list and delete automations. Creation fails while automations are off where they would run. */
+    readonly automation: Pick<ExperimentalApi<unknown>["automation"], "create" | "list" | "delete">
+    /** Send phone notifications, and edit or drop them before they are sent. */
+    readonly push: ExperimentalPushDomain
   }
   readonly integration: IntegrationDomain
   readonly job: JobDomain

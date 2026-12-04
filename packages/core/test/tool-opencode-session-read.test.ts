@@ -4,6 +4,7 @@ import { Effect, Schema } from "effect"
 import { AbsolutePath } from "@opencode/core/schema"
 import { Agent } from "@opencode/core/agent"
 import { Bus } from "@opencode/core/bus"
+import { Environment } from "@opencode/core/environment/index"
 import { FileAccess } from "@opencode/core/file-access"
 import { Location } from "@opencode/core/location"
 import { Permission } from "@opencode/core/permission"
@@ -71,7 +72,7 @@ describe.each(["source", "bundle"])("custom session read tool (%s)", (distributi
         options: {},
       })
       if ("pending" in custom || "blocked" in custom) throw new Error("Custom plugin was not loaded")
-      const services = yield* Effect.context<FileAccess.Service | Permission.Service>()
+      const services = yield* Effect.context<FileAccess.Service | Permission.Service | Environment.Service>()
       const builtIn = {
         id: OpenCodeTools.Plugin.id,
         revision: "test",
@@ -285,7 +286,7 @@ describe.each(["source", "bundle"])("custom session read tool (%s)", (distributi
         status: "completed",
         output: {
           error: true,
-          output: "Unable to read session ses_missing_12345678901234567890",
+          output: expect.stringContaining("Unable to read session ses_missing_12345678901234567890"),
           toolCalls: [{ tool: "sessions.read", status: "error" }],
         },
       })
@@ -343,8 +344,8 @@ describe.each(["source", "bundle"])("custom session read tool (%s)", (distributi
       const paths = snapshot.codeModeCatalog
         ? codeModeListings(snapshot.codeModeCatalog).map((entry) => entry.path)
         : []
-      expect(paths).toContain("opencode.session_rename")
-      expect(paths).toContain("opencode.session_move")
+      expect(paths).toContain("opencode.session.rename")
+      expect(paths).toContain("opencode.session.move")
       expect(paths).not.toContain("sessions.read")
     }),
   )

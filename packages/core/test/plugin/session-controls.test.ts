@@ -1,6 +1,7 @@
 import { expect } from "bun:test"
 import { Context, Deferred, Effect, Fiber, Layer } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { Automation } from "@opencode/core/automation"
 import { Bus } from "@opencode/core/bus"
 import { Form } from "@opencode/core/form"
 import { Job } from "@opencode/core/job"
@@ -11,6 +12,8 @@ import { Permission } from "@opencode/core/permission"
 import { PersistentPty } from "@opencode/core/persistent-pty"
 import { Plugin } from "@opencode/core/plugin"
 import { PluginHost } from "@opencode/core/plugin/host"
+import { PushList } from "@opencode/core/push/list"
+import { PushSender } from "@opencode/core/push/sender"
 import { Session } from "@opencode/core/session"
 import { SessionFamily } from "@opencode/core/session/family"
 import { InstructionEntry } from "@opencode/core/session/instruction-entry"
@@ -82,6 +85,9 @@ testEffect(Layer.empty).live(
           InstructionEntry.node,
           PersistentPty.node,
           Worktree.node,
+          Automation.node,
+          PushList.node,
+          PushSender.node,
         ]),
         [Global.node.replace(tempGlobalLayer), offlineModels],
       )

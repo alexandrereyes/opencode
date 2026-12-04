@@ -2,6 +2,7 @@ import path from "node:path"
 import { describe, expect } from "bun:test"
 import AppMentionsPlugin from "../../../plugin-app-custom/src/index"
 import { AppMentions } from "../../../plugin-app-custom/src/rpc"
+import { EnvironmentHost } from "@opencode/core/environment/host"
 import { Mcp } from "@opencode/core/mcp/index"
 import { McpPool } from "@opencode/core/mcp/pool"
 import { ConfigMCP } from "@opencode/schema/config/mcp"
@@ -9,7 +10,7 @@ import { PluginHost } from "@opencode/core/plugin/host"
 import { Rpc } from "@opencode/core/rpc"
 import { Plugin } from "@opencode/plugin"
 import { fromPromise } from "@opencode/plugin/promise/adapter"
-import { Effect, Fiber, Latch, Layer, Ref } from "effect"
+import { Effect, Fiber, Latch, Layer, Ref, Stream } from "effect"
 import { TestClock } from "effect/testing"
 import { CrossSpawnSpawner } from "@opencode/util/cross-spawn-spawner"
 import { LayerNode } from "@opencode/util/effect/layer-node"
@@ -71,6 +72,10 @@ const mcp = (options?: {
     resourceCatalog: () => Effect.succeed(Mcp.ResourceCatalog.make({ resources: [], templates: [] })),
     resources: () => Effect.succeed(Mcp.ResourceCatalog.make({ resources: [], templates: [] })),
     readResource: () => Effect.undefined,
+    skills: () => Effect.succeed([]),
+    readSkill: () => Effect.die("unused mcp.readSkill"),
+    getSkill: () => Effect.die("unused mcp.getSkill"),
+    follow: () => Stream.die("unused mcp.follow"),
     awaitStartup: () => Effect.void,
     events: () => Effect.die("unused mcp.events"),
     subscribe: () => Effect.die("unused mcp.subscribe"),
@@ -104,7 +109,12 @@ const withFixtureMcp = <A, E, R>(run: (service: Mcp.Interface) => Effect.Effect<
     return yield* run(service)
   }).pipe(
     Effect.provide(Mcp.layer()),
-    Effect.provide(McpPool.layer.pipe(Layer.provide(LayerNode.compile(CrossSpawnSpawner.node)))),
+    Effect.provide(
+      McpPool.layer.pipe(
+        Layer.provide(LayerNode.compile(CrossSpawnSpawner.node)),
+        Layer.provide(LayerNode.compile(EnvironmentHost.node)),
+      ),
+    ),
     Effect.provide(hostEnvironmentLayer),
   )
 
