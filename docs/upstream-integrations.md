@@ -44,7 +44,7 @@ Measured with `git diff --numstat --diff-filter=M 79349e840 HEAD` at the offload
 2026-11-13 integration: 31 files, +565, −28 in the first set and 53 files, +1053, −46 in the second, which now include
 the later customizations listed below; against `de291ab7b` after the 2026-11-22 integration, without the
 `packages/cli/{script,test}/custom-` files: 32 files, +567, −26 and 56 files, +1057, −44; against `0059964677` after
-the 2026-12-04 integration: 35 files, +597, −32 and 62 files, +1148, −60, down from 38 files, +614, −46 and 70 files,
+the 2026-12-04 integration: 35 files, +607, −33 and 63 files, +1201, −61, down from 38 files, +614, −46 and 70 files,
 +1164, −64 against `de291ab7b` just before it, mostly because the measured context fix left):
 
 - `packages/{core,server,protocol,schema,plugin,client,tui}/src`, `packages/cli/src` and `packages/cli/script`: **43 →
@@ -68,8 +68,8 @@ the 2026-12-04 integration: 35 files, +597, −32 and 62 files, +1148, −60, do
 - `created` on permission requests and forms (Schema, Core, OpenAPI, Client): now `src/request-times.ts` in the plugin,
   from the `permission.asked`/`form.created` event times; `permission.test.ts` and `session-instances.test.ts` are
   upstream's again. No native app decodes `created` on those payloads.
-- `session.archive` in the plugin SDK: replaced by upstream's `session.update({ archived })`, which the host now honors
-  (see below). The plugin interrupts and waits before its children and again before the archive, as the host did.
+- `session.archive` in the plugin SDK: replaced by upstream's `session.update({ archived })`, which the host honors
+  (a custom two-line fix at the offload; upstream's own code since #61036, integrated with 2.4.4). The plugin interrupts and waits before its children and again before the archive, as the host did.
 - The custom "Finding and reading previous sessions" section of the built-in OpenCode skill
   (`core/src/plugin/skill/opencode.md`): removed. The user's own `~/.agents/skills/opencode` replaces the built-in skill
   (same ID) and carries an updated version of that workflow, so the section never reached a session.
@@ -146,8 +146,6 @@ context has no equivalent for any of them; each is an upstream proposal candidat
   `live-activity`. Upstream's `session.list` pages by time and its `Session.Info` has neither time (`time.updated` moves
   on renames, metadata and archive; `time.idle` is not the last message), so the plugin would need one message read per
   session.
-- `session.update` honors `archived` (two lines, as upstream's HTTP handler; the SDK input already accepts it, the host
-  ignored it). Consumers: `custom.archive`, `sessions` `archive`. Exit: upstream fixes its host.
 - `experimental.generate.textStream`, with `Generate.textStream` in `packages/core/src/generate.ts` (the model
   resolution of `text` shared as `chatModel`; tests in `core/test/generate.test.ts`, stubs in
   `core/test/{tool-image-generate,tool-media-target-environment,tool-video-generate,video-generation}.test.ts`,
@@ -181,11 +179,20 @@ Other customizations:
   apps wait for `plugin.updated` (or retry) before their first RPC on a Location.
 - Compatibility skill watcher reconciliation in `packages/core/src/config/plugin/skill.ts` (`CompatibilityPlugin` and
   `sourceWatches.retain`; upstream moved the plugin there from `compatibility.ts` in 2.4.4) and
-  `core/test/config/skill.test.ts`. Exit: its entry in `docs/upstream-overrides.md`.
+  `core/test/config/skill.test.ts`. `watch` skips the `subscribe` when the watch is already held. Known limitation: a
+  `skills/` directory deleted and recreated at the same path within the 100 ms debounce keeps its existing watch, which
+  may stay bound to the removed directory until the Location reopens. Details and exit: its entry in
+  `docs/upstream-overrides.md`.
 - A wake with nothing to promote starts no execution (2026-11-05, our own fix, no upstream PR or issue; related but
   not the same: #52378, #59565). Files: `packages/core/src/session/run-coordinator.ts` (optional `idle` check before a
   non-forced start: such a wake skips `started`, the drain and `settled`; wakes meanwhile ring its doorbell as usual;
-  `run` never asks) and `packages/core/src/session/execution.ts` (the check: `SessionInbox.boundary` with the reach of
+  `run` never asks. A `run` that joins an execution started by a non-forced wake still in its `idle` check would
+  otherwise get that execution's exit, which succeeds with no `started`, drain or `settled` when the wake is skipped;
+  an explicit resume (including restart recovery) landing in that window would return without draining. The execution
+  records that it was skipped, and a `run` that joined it runs again once it ends, so explicit resumes always run.
+  Joining an execution that really drains is unchanged. Test in `core/test/session-run-coordinator.test.ts`: "a resume
+  that joins a wake skipped as idle still runs" (fails without the retry: no `started`, drain or `settled`)) and
+  `packages/core/src/session/execution.ts` (the check: `SessionInbox.boundary` with the reach of
   an unforced fresh drain, the same entry test as `SessionRunner.drain` in `runner/llm.ts`; `Empty` or `Parked` is
   idle). **Why:** a doorbell rung while an execution runs (for example a
   repeated notice admission, a scheduler re-wake) outlives that execution when it fails, since `settle` starts a
@@ -219,7 +226,9 @@ Other customizations:
   report wake received during the parent execution" (`session-execution.test.ts`, timed out) opened an execution with
   an empty wake and now uses an explicit resume, and three `subagent-report.test.ts` cases that asserted no report
   after an empty wake (automation child, Code Mode `agent()` child, control-only periods) now resume explicitly and
-  assert the drain ran, since they would otherwise pass without executing. Upstream's subagent reports (#63209) run in `settled`, so the patch now skips `settled` only for the
+  assert the drain ran, since they would otherwise pass without executing. "reports a directly prompted child when it
+  goes idle" admits a prompt to the child's inbox and wakes it, the production path, instead of an empty wake.
+  Upstream's subagent reports (#63209) run in `settled`, so the patch now skips `settled` only for the
   idle wake: an interruption before `started` settles as upstream (`subagent-report.test.ts`, "reports a
   creation-tick cancellation exactly once"). Five empty-inbox wakes of `core/test/subagent-report.test.ts` that stand
   in for a notified child use an explicit resume, as in `session-move.test.ts`; in production such a wake follows an
@@ -369,6 +378,7 @@ packages/core/test/config/skill.test.ts
 packages/core/src/session/run-coordinator.ts
 packages/core/src/session/execution.ts
 packages/core/test/session-execution.test.ts
+packages/core/test/session-run-coordinator.test.ts
 packages/core/test/session-move.test.ts
 packages/core/test/subagent-report.test.ts
 # Private environment
@@ -475,6 +485,9 @@ The upstream-owned `packages/app`, `packages/ui`, `packages/session-ui`, `packag
   picks the worktree hint from the tools present in the request, so the custom placement of the hint is gone, and the
   session tools are now `opencode.session.move` and `opencode.session.rename`. `core/src/config/plugin/compatibility.ts`
   is deleted, as upstream did (#67214). The measured context fix is removed (next item).
+- `session.update` honoring `archived` in the plugin host is no longer a customization: upstream fixed its host
+  (#61036), which was that item's exit condition, so it left "Plugin context extensions". `core/src/plugin/host.ts`
+  stays listed for the other extensions.
 - Measured context (retired in the 2.4.4 integration): upstream now stores message tokens sized to the final
   inference's prompt (#67833, #67758), so compaction no longer measures cumulative consumption of multi-iteration
   responses. The custom `tokens.context` field and the AI-side final-iteration output (`e6f2120413`) were removed; its
@@ -493,6 +506,10 @@ The upstream-owned `packages/app`, `packages/ui`, `packages/session-ui`, `packag
 - Upstream removed the `awaitPlugins` helper and the "Temporary exception" of "Plugin Loading" in `AGENTS.md` (#63814):
   no upstream handler waits for plugins anymore. The merged `AGENTS.md` carries upstream's section unchanged; the three
   local waits (`mcp`, `shell.create`, `rpc.call`) remain the documented exceptions of "Plugin.awaitActivation" above.
+- Browse 0.3.0 and the custom plugin (no upstream-owned file; recorded here because it landed on this branch): since
+  0.2.0 the relay refuses input on a tab while one of its handoffs waits. The plugin now runs `handoff` itself (its
+  own card, the same results) and rewrites browse's "try first" CAPTCHA guidance into an immediate handoff
+  (description, notice, system instruction). Details: `packages/plugin-app-custom/docs/browser-handoff.md`.
 - Generated: `openapi.json` and the Client types differ from upstream only by `slash` and `authorization_params`;
   `core/src/plugin/skill/opencode/api/skill.md` carries `slash` in `Skill.Info`.
 - Test adaptations: `textStream` stubs in `core/test/{tool-media-target-environment,tool-video-generate}.test.ts`;
@@ -502,14 +519,17 @@ The upstream-owned `packages/app`, `packages/ui`, `packages/session-ui`, `packag
 ### Validation
 
 - Root `bun run check` passes (lint with warnings only; typecheck of the 38 tasks); `check:generated` in
-  `packages/protocol` passes; `bun run custom:upstream-check` passes against `0059964677` (94 upstream-owned files
+  `packages/protocol` passes; `bun run custom:upstream-check` passes against `0059964677` (95 upstream-owned files
   changed, all listed). `git diff --check` of the custom changes against `0059964677` is clean; against the custom
   parent it reports only whitespace in files that equal upstream.
 - Suites per package on this Linux host, in a clean environment (`env -i` with an empty `HOME`, `TMPDIR` and `PATH`):
   AI 2,354 pass (29 skipped), Schema 101, Protocol 17, Client 294, Plugin 40, Util 157 and Server 240 (one skipped)
   pass; Core 8,063 pass, 339 skipped, 1 failure, "preload isolates Global.Path when bun test runs without
   script/test.ts", which is this host's `bun` (a wrapper of the opencode binary), not the merge.
-- The custom plugin suite: 581 pass, 15 skipped, 4 failures, all present on the custom parent `e6f2120413`: "a push
+- After the follow-up commits of the branch (the held-watch skip, the resume that joined a skipped wake, the report
+  test on the production path, the browse handoff in the plugin): Core `session-run-coordinator`, `session-execution`,
+  `subagent-report` and `config/skill`, 111 pass; the full Core suite above was not rerun.
+- The custom plugin suite: 593 pass, 15 skipped, 4 failures, all present on the custom parent `e6f2120413`: "a push
   that does not fit drops the rows' current item before any row or title", "serves custom app RPCs from the same
   Location plugin over HTTP" and the two `serve-sim` cases (`@expo/serve-sim` is `arm64`-only and is not installed on
   this x86_64 host).
