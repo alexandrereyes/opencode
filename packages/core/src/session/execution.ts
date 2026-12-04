@@ -147,6 +147,14 @@ export const layer = Layer.effect(
             })
           }),
         ),
+      // A wake with nothing to take, by the boundary the runner's unforced fresh drain starts with, would only
+      // record a success: after a failure (its doorbell outlives the execution that took the work) it replaced it.
+      idle: (sessionID, promotable) =>
+        SessionInbox.boundary(
+          db,
+          sessionID,
+          SessionRunner.reach({ _tag: "Fresh", forced: false }, true, promotable),
+        ).pipe(Effect.map((next) => next._tag === "Empty" || next._tag === "Parked")),
       drain: (sessionID, force, promotable) => drain(sessionID, { _tag: "Fresh", forced: force }, promotable),
       // One terminal observation per busy period, covering every coalesced drain.
       settled: (sessionID, exit, reason) =>

@@ -1823,7 +1823,8 @@ describe("SessionRestart background recovery", () => {
       )
       const execution = Context.get(context, SessionExecution.Service)
       const restart = Context.get(context, SessionRestart.Service)
-      yield* execution.wake(parent)
+      // A wake with nothing to promote starts no execution in this fork; an explicit resume always does.
+      yield* execution.resume(parent).pipe(Effect.ignore, Effect.forkScoped({ startImmediately: true }))
       yield* Deferred.await(started)
       yield* jobs.recordSubagentReport({
         notificationID: SessionMessage.ID.create(),

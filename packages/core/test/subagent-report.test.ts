@@ -142,7 +142,8 @@ describe("SubagentReport settlement", () => {
       const context = yield* buildExecution(scope, () => Effect.void)
       const execution = Context.get(context, SessionExecution.Service)
 
-      yield* execution.wake(child)
+      // A wake with nothing to promote starts no execution in this fork; an explicit resume always does.
+      yield* execution.resume(child).pipe(Effect.ignore, Effect.forkScoped({ startImmediately: true }))
       yield* execution.awaitIdle(child)
       yield* execution.awaitIdle(parent)
       expect(yield* claims(database)).toEqual({ [parent]: false, [child]: false })
