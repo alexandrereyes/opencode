@@ -34,7 +34,7 @@ resolved as dropped.
 ## Customizations in upstream code
 
 Every custom change that remains in upstream-owned packages after the plugin offload of 2026-10-30 (branch
-`plugin-offload` from `2bf5bb098`), against the integrated upstream revision `de291ab7b` (2.3.2). Each was kept because
+`plugin-offload` from `2bf5bb098`), against the integrated upstream revision `0059964677` (2.4.4). Each was kept because
 the custom plugin (`packages/plugin-app-custom`) cannot provide it through upstream's plugin API without losing behavior
 or guarantees; the plugin never calls the server's own HTTP API as a workaround.
 
@@ -43,7 +43,9 @@ or guarantees; the plugin never calls the server's own HTTP API as a workaround.
 Measured with `git diff --numstat --diff-filter=M 79349e840 HEAD` at the offload (against `73abe63ac` after the
 2026-11-13 integration: 31 files, +565, −28 in the first set and 53 files, +1053, −46 in the second, which now include
 the later customizations listed below; against `de291ab7b` after the 2026-11-22 integration, without the
-`packages/cli/{script,test}/custom-` files: 32 files, +567, −26 and 56 files, +1057, −44):
+`packages/cli/{script,test}/custom-` files: 32 files, +567, −26 and 56 files, +1057, −44; against `0059964677` after
+the 2026-12-04 integration: 35 files, +597, −32 and 62 files, +1148, −60, down from 38 files, +614, −46 and 70 files,
++1164, −64 against `de291ab7b` just before it, mostly because the measured context fix left):
 
 - `packages/{core,server,protocol,schema,plugin,client,tui}/src`, `packages/cli/src` and `packages/cli/script`: **43 →
   23 modified files, +698 → +442 lines, −30 → −19 lines**.
@@ -100,9 +102,15 @@ the later customizations listed below; against `de291ab7b` after the 2026-11-22 
 
 ### Remaining customizations
 
-Measured context: AI preserves the final iteration's input and output separately from cumulative consumption. Core records their window as optional `tokens.context` for compaction and native clients, never as additive session usage. Remove this adaptation when upstream persists and uses the final inference window for multi-iteration responses.
-
-Antigravity's ACP bridge uses direct MCP tools. `packages/core/src/session/context.ts` selects the tool snapshot and MCP guidance together, using the provider-scoped `experimental.tool.mode` hook in the Effect and Promise session APIs. `packages/core/src/tool/plugin/opencode.ts` puts the worktree hint on the tool that owns it: tool-free requests and direct-tool sessions must not receive instructions to call `execute`. Retire these adaptations when upstream supports provider-scoped tool discovery and tool-local worktree guidance.
+Antigravity's ACP bridge uses direct MCP tools. File: `packages/core/src/session/context.ts`; test in
+`packages/core/test/session-runner.test.ts`; hook declared in `packages/plugin/src/{effect,promise}/session.ts`.
+`context.ts` triggers the provider-scoped `experimental.tool.mode` hook, in the Effect and Promise session APIs, with
+the model upstream selects for the request. When a plugin answers `direct`, it layers an `execute` deny over the tool
+policy, so the tool snapshot, full Code Mode and the MCP guidance follow it, and it leaves out the Code Mode
+instruction sources (`CodeModeInstructions` and `CodeModeAgents.instructions`): a direct-tool session must not receive
+instructions to call `execute`. The worktree hint needs no adaptation since 2.4.4: upstream's
+`packages/core/src/tool/plugin/opencode.ts` picks it from the tools present in the request. Retire this adaptation
+when upstream supports provider-scoped tool discovery.
 
 Plugin context extensions. Files: `packages/core/src/plugin/host.ts`;
 `packages/plugin/src/{job,mcp,message,request}.ts`,
@@ -142,7 +150,8 @@ context has no equivalent for any of them; each is an upstream proposal candidat
   ignored it). Consumers: `custom.archive`, `sessions` `archive`. Exit: upstream fixes its host.
 - `experimental.generate.textStream`, with `Generate.textStream` in `packages/core/src/generate.ts` (the model
   resolution of `text` shared as `chatModel`; tests in `core/test/generate.test.ts`, stubs in
-  `core/test/{tool-image-generate,video-generation}.test.ts`, `server/test/{generate,schema-error,video-generate}.test.ts`
+  `core/test/{tool-image-generate,tool-media-target-environment,tool-video-generate,video-generation}.test.ts`,
+  `server/test/{generate,schema-error,video-generate}.test.ts`
   and the test hosts): the stateless `text` generation as its deltas arrive,
   in process only (no HTTP route or Client type), not retried, a failed stream failing as
   `ProviderRequestError` (upstream removed the `provider-error` event in #60812; provider failures fail the stream). The
@@ -155,7 +164,9 @@ Other customizations:
 
 - Skill `slash` (`packages/schema/src/skill.ts`, frontmatter `slash` / `metadata.opencode/slash` in
   `packages/core/src/config/plugin/skill-file.ts`, `slash: true` on the built-in Report skill in
-  `packages/core/src/plugin/skill.ts`, OpenAPI and Client types). Consumer: the iOS and Mac composer, which lists skills
+  `packages/core/src/plugin/skill.ts`, `Skill.Info` in the built-in OpenCode skill's API reference
+  `packages/core/src/plugin/skill/opencode/api/skill.md`, which is generated from the schema, OpenAPI and Client
+  types). Consumer: the iOS and Mac composer, which lists skills
   with `slash: true` from `/api/skill` in its `/` menu (`OpenCodeKit/ComposerSources.swift`), and user skills that set
   it. The field must be in the public schema to be encoded. Exit: upstream skill slash flag.
 - `Plugin.awaitActivation` in `packages/server/src/handlers/mcp.ts` (#54191, see `docs/upstream-overrides.md`) and in
@@ -168,13 +179,15 @@ Other customizations:
   which upstream removed in #63040: the native apps call the custom plugin's RPCs on Locations the server has just
   opened, and without it nine `plugin-app-custom` server tests fail with `RPC is unavailable: custom.<name>`. Exit: the
   apps wait for `plugin.updated` (or retry) before their first RPC on a Location.
-- Compatibility skill watcher reconciliation in `packages/core/src/config/plugin/compatibility.ts` and
+- Compatibility skill watcher reconciliation in `packages/core/src/config/plugin/skill.ts` (`CompatibilityPlugin` and
+  `sourceWatches.retain`; upstream moved the plugin there from `compatibility.ts` in 2.4.4) and
   `core/test/config/skill.test.ts`. Exit: its entry in `docs/upstream-overrides.md`.
 - A wake with nothing to promote starts no execution (2026-11-05, our own fix, no upstream PR or issue; related but
   not the same: #52378, #59565). Files: `packages/core/src/session/run-coordinator.ts` (optional `idle` check before a
   non-forced start: such a wake skips `started`, the drain and `settled`; wakes meanwhile ring its doorbell as usual;
-  `run` never asks) and `packages/core/src/session/execution.ts` (the check: `SessionInbox.nextPromotable`, the same
-  entry test as `SessionRunner.drain` in `runner/llm.ts`). **Why:** a doorbell rung while an execution runs (for example a
+  `run` never asks) and `packages/core/src/session/execution.ts` (the check: `SessionInbox.boundary` with the reach of
+  an unforced fresh drain, the same entry test as `SessionRunner.drain` in `runner/llm.ts`; `Empty` or `Parked` is
+  idle). **Why:** a doorbell rung while an execution runs (for example a
   repeated notice admission, a scheduler re-wake) outlives that execution when it fails, since `settle` starts a
   successor for it; the work it announced was already taken, so the successor's drain returns `Complete` at once and
   publishes `Execution.Succeeded`, which overwrites `idle_outcome = failed`. On 2026-11-05 a root whose provider was
@@ -196,7 +209,17 @@ Other customizations:
   `interruption`) and the first two tests still fail on upstream's `run-coordinator.ts` and `execution.ts`, so the
   patch stays. At `de291ab7b` (2.3.2) `run-coordinator.ts` is unchanged, `execution.ts` only provides the Code Mode
   background job (`CodeModeJob.Current`, #64343) and shares the `wake` closure, and the first two tests still fail
-  with upstream's two files, so the patch stays. Upstream's subagent reports (#63209) run in `settled`, so the patch now skips `settled` only for the
+  with upstream's two files, so the patch stays. At `0059964677` (2.4.4) `run-coordinator.ts` only gains
+  `withoutParentSpan` on its fiber runtime and an interrupt that claims recorded wakes in the settlement window;
+  `start`/`settle` are unchanged. `execution.ts` and `runner/llm.ts` moved to pure inbox boundaries with a drain
+  position (#66879): `nextPromotable` is gone, the drain's entry test is now `SessionInbox.boundary` returning `Empty`
+  or `Parked`, and the check was rewritten on that same call. The first two tests still fail with upstream's two files
+  (a second drain after the failure; an empty wake drains), so the patch stays. #63416 (`wake_on_restart`) does not
+  conflict: a marked row is pending input, so its restart wake is never idle. Upstream's test "a user stop retires a
+  report wake received during the parent execution" (`session-execution.test.ts`, timed out) opened an execution with
+  an empty wake and now uses an explicit resume, and three `subagent-report.test.ts` cases that asserted no report
+  after an empty wake (automation child, Code Mode `agent()` child, control-only periods) now resume explicitly and
+  assert the drain ran, since they would otherwise pass without executing. Upstream's subagent reports (#63209) run in `settled`, so the patch now skips `settled` only for the
   idle wake: an interruption before `started` settles as upstream (`subagent-report.test.ts`, "reports a
   creation-tick cancellation exactly once"). Five empty-inbox wakes of `core/test/subagent-report.test.ts` that stand
   in for a notified child use an explicit resume, as in `session-move.test.ts`; in production such a wake follows an
@@ -219,8 +242,11 @@ Other customizations:
   connections still go through `variable.ts` and `integration.ts`, and that `ServerProcess.start` runs before the
   first spawn.
 - MCP OAuth for Google Workspace (2026-11-09, our own change, no upstream PR). Files: `packages/schema/src/mcp.ts`
-  (`oauth.authorization_params`, a string map), `packages/core/src/mcp/oauth.ts`, `core/test/mcp-oauth.test.ts`, and
-  the generated `packages/protocol/openapi.json` and `packages/client/src/promise/generated/types.ts`. **Why:** Google's
+  (`oauth.authorization_params`, a string map), `packages/core/src/mcp/oauth.ts`, `packages/core/src/mcp/pool.ts` (the
+  pool key names `authorization_params`, as its `satisfies Record<keyof Mcp.OAuthConfig, …>` requires for every OAuth
+  field), `core/test/mcp/oauth.test.ts` (the two custom cases, moved there when upstream reorganized the MCP tests in
+  2.4.4 and deleted `core/test/mcp-oauth.test.ts`), and the generated `packages/protocol/openapi.json` and
+  `packages/client/src/promise/generated/types.ts`. **Why:** Google's
   remote Workspace MCP servers (`gmailmcp`, `drivemcp`, `docsmcp`, `sheetsmcp`, `calendarmcp`.googleapis.com) need
   two things upstream lacks. (1) Google issues a refresh token only when the authorization request carries
   `access_type=offline` (and `prompt=consent` to get one again); the SDK has no hook for extra parameters, so every
@@ -233,7 +259,15 @@ Other customizations:
   authorization parameters without replacing the flow's own" and "reports needs_auth before calling a server with a
   pre-registered client and no credential" fail without the change. **Exit:** upstream supports extra authorization
   parameters (or Google sends refresh tokens without them) and marks such anonymous-listing OAuth servers as needing a
-  login; until then, compare `connectProvider` and `authorize` in `mcp/oauth.ts` at each integration.
+  login; until then, compare `connectProvider` and `authorize` in `mcp/oauth.ts` at each integration. **At 2.4.4
+  (`0059964677`):** upstream now adds `access_type=offline` itself when the authorization endpoint is
+  `accounts.google.com` (#66636), so that key is redundant in the config; it still never sends `prompt=consent`, which
+  Google needs to issue a refresh token again, so `authorization_params` stays. Upstream also ends a connection in
+  `needs_auth` when a call is refused for authorization (#66636), and Google answers an anonymous `tools/call` with
+  HTTP 401 (checked on `calendarmcp`, 2026-12-04), so without the local check the server would show as connected until
+  its first call fails. The local check keeps it in `needs_auth` from the start, with no request and no catalog until
+  the login; kept by decision on 2026-12-04. Exit for that half: accept upstream's behavior and drop the check and its
+  test.
 - Tests only: custom tests that drive plugin code through Core's fixtures stay in Core, because they need Core's test
   preload and HOME isolation: `core/test/tool-opencode-master-{ensure,ensure-bundle,model}.test.ts`,
   `core/test/tool-opencode-session-read.test.ts`, `core/test/plugin/app-mentions.test.ts`; host tests
@@ -257,21 +291,10 @@ everything outside the custom areas, none of which exists upstream: `packages/pl
 prefixes. A new entry also needs its reason and exit condition above; the `#` lines name the group.
 
 ```text
-# Plugin context extensions (Remaining customizations)
-packages/ai/src/loop.ts
-packages/ai/src/protocols/anthropic-messages.ts
-packages/ai/src/protocols/google-interactions.ts
-packages/ai/src/schema/events.ts
-packages/ai/test/provider/anthropic-compaction.test.ts
-packages/core/src/session/compaction.ts
-packages/core/src/session/usage.ts
-packages/core/test/session-compaction.test.ts
-packages/core/test/session-usage.test.ts
-packages/schema/src/token-usage.ts
-packages/client/src/effect/api/api.ts
+# Antigravity direct tools (packages/plugin/src/{effect,promise}/session.ts are listed under Plugin context extensions)
 packages/core/src/session/context.ts
-packages/core/src/tool/plugin/opencode.ts
 packages/core/test/session-runner.test.ts
+# Plugin context extensions (Remaining customizations)
 packages/core/src/plugin/host.ts
 packages/plugin/src/job.ts
 packages/plugin/src/mcp.ts
@@ -304,6 +327,8 @@ services/site/src/docs/content/build/plugins/server.mdx
 packages/core/src/generate.ts
 packages/core/test/generate.test.ts
 packages/core/test/tool-image-generate.test.ts
+packages/core/test/tool-media-target-environment.test.ts
+packages/core/test/tool-video-generate.test.ts
 packages/core/test/video-generation.test.ts
 packages/server/test/generate.test.ts
 packages/server/test/schema-error.test.ts
@@ -328,6 +353,7 @@ packages/schema/test/session-scan.test.ts
 packages/schema/src/skill.ts
 packages/core/src/config/plugin/skill-file.ts
 packages/core/src/plugin/skill.ts
+packages/core/src/plugin/skill/opencode/api/skill.md
 packages/protocol/openapi.json
 packages/client/src/promise/generated/types.ts
 # Plugin.awaitActivation
@@ -337,7 +363,7 @@ packages/server/src/handlers/shell.ts
 packages/server/test/mcp.test.ts
 packages/server/test/shell.test.ts
 # Compatibility skill watcher
-packages/core/src/config/plugin/compatibility.ts
+packages/core/src/config/plugin/skill.ts
 packages/core/test/config/skill.test.ts
 # A wake with nothing to promote starts no execution
 packages/core/src/session/run-coordinator.ts
@@ -356,7 +382,8 @@ packages/core/test/integration.test.ts
 # MCP OAuth for Google Workspace (openapi.json and generated types.ts are listed under Skill slash)
 packages/schema/src/mcp.ts
 packages/core/src/mcp/oauth.ts
-packages/core/test/mcp-oauth.test.ts
+packages/core/src/mcp/pool.ts
+packages/core/test/mcp/oauth.test.ts
 # Tests only
 packages/core/test/tool-opencode-master-ensure.test.ts
 packages/core/test/tool-opencode-master-ensure-bundle.test.ts
@@ -417,6 +444,77 @@ The upstream-owned files that name the default branch (`AGENTS.md`,
 `services/update`) switch to `dev` with the first integration from `dev`. In the
 `AGENTS.md` conflict, keep the custom branch guidance and replace `v2` and
 `origin/v2` with `dev` and `upstream/dev`.
+
+## V2 integration — 2026-12-04
+
+### Baselines
+
+- Custom parent: `e6f2120413`.
+- Integrated upstream: `00599646774b196de659281e73d2072e8eb85358` (`upstream/dev`, source of the published 2.4.4
+  `latest` release, `metadata.github.sha` on 2026-12-04; 970 commits after `de291ab7b`). `upstream/dev` was 183 commits
+  ahead (`a29add523a`) when the merge started; those are not integrated.
+- Local integration branch: `merge-upstream-244`. Merge commit: `8d8cd27814`.
+- Runtime: Bun 1.4.4, unchanged.
+
+The upstream-owned `packages/app`, `packages/ui`, `packages/session-ui`, `packages/gui-plugins`, `packages/stories`,
+`packages/tui`, `packages/sdk` and `packages/ai` trees match the integrated upstream revision exactly.
+
+### Integration points
+
+- Sixteen conflicts. `server/src/handlers/{mcp,shell}.ts` take upstream's `Effect.fnUntraced` and keep
+  `Plugin.awaitActivation`. `core/src/session/store.ts`, `core/src/plugin/host.ts` and `core/test/plugin/fixture.ts`
+  are import unions; the host's `session.update` archive is upstream's (#61036). `core/src/job.ts` keeps upstream's
+  `completeBackground(notificationID, wakeParent?)` and the custom `backgrounded`.
+- Three customizations took upstream's side in the merge commit because upstream rewrote the code under them, and were
+  reapplied on the new code in follow-up commits of the same branch: Antigravity's direct tools on upstream's tool
+  policy (`c6964c10b9`), the idle wake check on upstream's inbox boundaries (`e32f68bc56`, tests in `414bf5f121`) and
+  the compatibility skill watcher on upstream's `skill.ts` (`6c7cb5b358`). The two custom MCP OAuth tests moved to
+  upstream's new harness (`020ef506ec`). Their current shape and the comparison with 2.4.4 are in "Remaining
+  customizations" above and in `docs/upstream-overrides.md`.
+- Upstream's code replaces custom code in three places. `core/src/tool/plugin/opencode.ts` equals upstream: upstream
+  picks the worktree hint from the tools present in the request, so the custom placement of the hint is gone, and the
+  session tools are now `opencode.session.move` and `opencode.session.rename`. `core/src/config/plugin/compatibility.ts`
+  is deleted, as upstream did (#67214). The measured context fix is removed (next item).
+- Measured context (retired in the 2.4.4 integration): upstream now stores message tokens sized to the final
+  inference's prompt (#67833, #67758), so compaction no longer measures cumulative consumption of multi-iteration
+  responses. The custom `tokens.context` field and the AI-side final-iteration output (`e6f2120413`) were removed; its
+  ten files and `client/src/effect/api/api.ts` equal upstream again. Known residual, accepted: output of earlier
+  iterations of the same response is still counted, which can trigger compaction slightly early, never late. Native
+  clients fall back to the sum of message tokens.
+- `Generate.textStream` runs on upstream's `AI.Service` (#67658) and matches `text-delta` stream events (#67655);
+  behavior is unchanged.
+- Private environment: `{env:NAME}` is resolved in `replaceEnv` of `core/src/config/variable.ts`, which upstream's
+  `substituteEnv` and the `{file:}` path both use, so `PrivateEnv` covers both.
+- MCP OAuth: `withAuthorizationParams` sits beside upstream's issuer helpers; `connectProvider` reads the config from
+  `input.target`. `core/src/mcp/pool.ts` adds `authorization_params` to the connection fingerprint, which upstream
+  requires to cover every `OAuthConfig` key; changing the parameters reconnects the server.
+- `request.pending` in the plugin host lists Locations through `LocationServiceMap.keys` (the `rcMap` is no longer
+  exposed).
+- Upstream removed the `awaitPlugins` helper and the "Temporary exception" of "Plugin Loading" in `AGENTS.md` (#63814):
+  no upstream handler waits for plugins anymore. The merged `AGENTS.md` carries upstream's section unchanged; the three
+  local waits (`mcp`, `shell.create`, `rpc.call`) remain the documented exceptions of "Plugin.awaitActivation" above.
+- Generated: `openapi.json` and the Client types differ from upstream only by `slash` and `authorization_params`;
+  `core/src/plugin/skill/opencode/api/skill.md` carries `slash` in `Skill.Info`.
+- Test adaptations: `textStream` stubs in `core/test/{tool-media-target-environment,tool-video-generate}.test.ts`;
+  custom Core tests provide `Automation`, `PushList`, `PushSender`, `Environment` and `EnvironmentHost`; custom plugin
+  tests pass `tool` in `Tool.Context` and a mode to `CodeModeTool.create`.
+
+### Validation
+
+- Root `bun run check` passes (lint with warnings only; typecheck of the 38 tasks); `check:generated` in
+  `packages/protocol` passes; `bun run custom:upstream-check` passes against `0059964677` (94 upstream-owned files
+  changed, all listed). `git diff --check` of the custom changes against `0059964677` is clean; against the custom
+  parent it reports only whitespace in files that equal upstream.
+- Suites per package on this Linux host, in a clean environment (`env -i` with an empty `HOME`, `TMPDIR` and `PATH`):
+  AI 2,354 pass (29 skipped), Schema 101, Protocol 17, Client 294, Plugin 40, Util 157 and Server 240 (one skipped)
+  pass; Core 8,063 pass, 339 skipped, 1 failure, "preload isolates Global.Path when bun test runs without
+  script/test.ts", which is this host's `bun` (a wrapper of the opencode binary), not the merge.
+- The custom plugin suite: 581 pass, 15 skipped, 4 failures, all present on the custom parent `e6f2120413`: "a push
+  that does not fit drops the rows' current item before any row or title", "serves custom app RPCs from the same
+  Location plugin over HTTP" and the two `serve-sim` cases (`@expo/serve-sim` is `arm64`-only and is not installed on
+  this x86_64 host).
+- Not done (Mac only or out of scope): the release build and `custom-smoke.ts`, a sandbox check with the native apps,
+  and the native-app check of the MCP exit condition in `docs/upstream-overrides.md`.
 
 ## V2 integration — 2026-11-22
 
