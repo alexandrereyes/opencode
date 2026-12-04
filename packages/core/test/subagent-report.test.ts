@@ -53,11 +53,19 @@ describe("SubagentReport settlement", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, () => Effect.void)
+      const drained = yield* Deferred.make<void>()
+      const context = yield* buildExecution(scope, () => Deferred.succeed(drained, undefined))
       const execution = Context.get(context, SessionExecution.Service)
 
-      // A wake with nothing to promote starts no execution in this fork; an explicit resume always does.
-      yield* execution.resume(child).pipe(Effect.ignore, Effect.forkScoped({ startImmediately: true }))
+      // The production path: the prompt is admitted to the child's inbox, then its wake starts the execution.
+      const inbox = yield* SessionInbox.Service
+      yield* inbox.admit({
+        id: SessionMessage.ID.create(),
+        sessionID: child,
+        item: { type: "user", payload: { text: "Audit this" }, delivery: "steer" },
+      })
+      yield* execution.wake(child)
+      yield* Deferred.await(drained)
       yield* execution.awaitIdle(child)
       yield* execution.awaitIdle(parent)
 
