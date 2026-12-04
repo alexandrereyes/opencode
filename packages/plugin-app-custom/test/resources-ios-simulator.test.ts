@@ -272,15 +272,25 @@ describe("input translation", () => {
     ])
   })
 
-  test("the release copy of serve-sim is found from the plugin dependency in source", async () => {
-    expect(await Bun.file(locate({})).exists()).toBe(true)
+  test("OPENCODE_SERVE_SIM overrides the serve-sim script", () => {
     expect(locate({ OPENCODE_SERVE_SIM: "/custom/serve-sim.js" })).toBe("/custom/serve-sim.js")
   })
 
-  test("the installed serve-sim carries the patch that skips Device Hub windows", async () => {
-    // Fails after a serve-sim upgrade until patches/@expo%2Fserve-sim@<version>.patch is redone (docs/resources.md).
-    expect(await Bun.file(locate({})).text()).toContain('if(process.env.SERVE_SIM_NO_HOST_WINDOW!=="1")try{')
-  })
+  // @expo/serve-sim is published for arm64 only ("cpu": ["arm64"]), so bun install skips it elsewhere.
+  test.skipIf(process.arch !== "arm64")(
+    "the release copy of serve-sim is found from the plugin dependency in source",
+    async () => {
+      expect(await Bun.file(locate({})).exists()).toBe(true)
+    },
+  )
+
+  test.skipIf(process.arch !== "arm64")(
+    "the installed serve-sim carries the patch that skips Device Hub windows",
+    async () => {
+      // Fails after a serve-sim upgrade until patches/@expo%2Fserve-sim@<version>.patch is redone (docs/resources.md).
+      expect(await Bun.file(locate({})).text()).toContain('if(process.env.SERVE_SIM_NO_HOST_WINDOW!=="1")try{')
+    },
+  )
 })
 
 describe("input channel", () => {
