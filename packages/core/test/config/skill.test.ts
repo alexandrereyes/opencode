@@ -615,6 +615,8 @@ describe("ConfigSkillPlugin.Plugin", () => {
           const watcher = yield* Watcher.Test
           const config = yield* Config.Test
           let reloads = 0
+          // Every subscribe the plugin asks for, including the ones the watcher would share.
+          let subscribes = 0
           yield* ConfigSkillPlugin.CompatibilityPlugin.effect(
             host({
               skill: {
@@ -623,6 +625,13 @@ describe("ConfigSkillPlugin.Plugin", () => {
                 reload: () => service.reload().pipe(Effect.tap(() => Effect.sync(() => reloads++))),
               },
             }),
+          ).pipe(
+            Effect.provideService(
+              Watcher.Service,
+              Watcher.Service.of({
+                subscribe: (input, onReady) => Effect.suspend(() => (subscribes++, watcher.subscribe(input, onReady))),
+              }),
+            ),
           )
           const description = service
             .list()
@@ -641,6 +650,7 @@ describe("ConfigSkillPlugin.Plugin", () => {
           yield* burst
           yield* drain
           expect(reloads).toBe(0)
+          expect(subscribes).toBe(1)
 
           yield* Effect.promise(() => write(skills, "review", "Updated"))
           yield* burst
@@ -650,6 +660,7 @@ describe("ConfigSkillPlugin.Plugin", () => {
           expect(yield* description).toBe("Updated")
           // Still the first native watch, and it still delivers changes.
           expect(yield* watcher.subscriptions()).toEqual(watch)
+          expect(subscribes).toBe(1)
           yield* Effect.promise(() => write(skills, "review", "Watched"))
           yield* watcher.emit({ type: "update", path: path.join(skills, "review", "SKILL.md") })
           yield* advance(() => reloads >= 2)

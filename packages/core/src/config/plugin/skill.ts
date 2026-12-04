@@ -31,6 +31,8 @@ const sourceWatches = Effect.fnUntraced(function* () {
 
   const watch = Effect.fn("ConfigSkillPlugin.watch")(function* (target: string, type: "file" | "directory") {
     const resolved = path.resolve(target)
+    // A rescan asks for the watches it already holds; subscribing again would only be dropped below.
+    if (yield* FiberMap.has(watches, key(type, resolved))) return
     const updates = yield* watcher.subscribe(
       type === "directory" ? { path: resolved, type, ignore: SkillScan.ignore } : { path: resolved, type },
     )
