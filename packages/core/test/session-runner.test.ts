@@ -2680,9 +2680,10 @@ describe("SessionRunnerLLM", () => {
     )
     yield* s.runPrompt("First")
     expect(s.requests[0]?.system.map((part) => part.text).join("\n")).toContain("tools.project.stamp")
+    s.currentModel = LanguageModel.make({ id: "direct-model", provider: "direct", route: OpenAIChat.route })
     yield* s.bus.publish(SessionEvent.ModelSelected, {
       sessionID,
-      model: { id: ID.make("replacement"), providerID: Provider.ID.make("direct") },
+      model: { id: ID.make("direct-model"), providerID: Provider.ID.make("direct") },
     })
     yield* s.llm.push(TestLLM.toolCall("call-stamp", "project_stamp", {}), [])
     yield* s.runPrompt("Read the stamp")

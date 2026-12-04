@@ -24,6 +24,7 @@ import { Location } from "../location.js"
 import { MachineInstructions } from "../machine/instructions.js"
 import { Environments } from "../environment/environments.js"
 import { McpInstructions } from "../mcp/instructions.js"
+import { PluginHooks } from "../plugin/hooks.js"
 import { McpTool } from "../tool/mcp.js"
 import { ReferenceInstructions } from "../reference/instructions.js"
 import { SkillInstructions } from "../skill/instructions.js"
@@ -93,6 +94,7 @@ const layer = Layer.effect(
     const agents = yield* Agent.Service
     const builtins = yield* InstructionBuiltIns.Service
     const model = yield* Model.Service
+    const hooks = yield* PluginHooks.Service
     const db = (yield* Database.Service).db
     const discovery = yield* InstructionDiscovery.Service
     const entries = yield* InstructionEntry.Service
@@ -180,8 +182,23 @@ const layer = Layer.effect(
       )
       const fallbackRef = session.model ?? agent.info.model
       const policyModel = selected?.info ?? (fallbackRef && Model.Info.default(fallbackRef.providerID, fallbackRef.id))
-      const mode = { full: fullCodeMode && Tool.codeModeAvailable(policy), agents: codeModeAgents }
-      const tools = yield* registry.snapshot(policy, {
+      const toolModel = selected
+        ? Model.Ref.make({
+            providerID: selected.info.providerID,
+            id: selected.info.id,
+            ...(selected.variant === undefined ? {} : { variant: selected.variant }),
+          })
+        : fallbackRef
+      const direct =
+        toolModel &&
+        (yield* hooks.trigger("session", "experimental.tool.mode", { sessionID, model: toolModel, direct: false }))
+          .direct
+      // Denying `execute` makes the snapshot expose every Code Mode tool directly, with no catalog to describe.
+      const toolPolicy = direct
+        ? Permission.Policy.override(policy, [{ action: "execute", resource: "*", effect: "deny" }])
+        : policy
+      const mode = { full: fullCodeMode && Tool.codeModeAvailable(toolPolicy), agents: codeModeAgents }
+      const tools = yield* registry.snapshot(toolPolicy, {
         mode,
         services,
         // `opencode://` reaches this server's own API, which a confined workspace environment must not.
@@ -214,11 +231,14 @@ const layer = Layer.effect(
         // prompt-cache prefix: user-level catalog and guidance, then project instructions, then
         // the date and environment, which vary by day and directory.
         instructions: Instructions.combine([
-          CodeModeInstructions.make(tools.codeModeCatalog),
-          CodeModeAgents.instructions(
-            codeModeAgents && tools.codeModeCatalog !== undefined,
-            !Permission.Policy.isActionDenied(policy, "subagent"),
-          ),
+          // A direct-tool provider drops the Code Mode sources, so a session that switches to it stops showing them.
+          direct ? Instructions.empty : CodeModeInstructions.make(tools.codeModeCatalog),
+          direct
+            ? Instructions.empty
+            : CodeModeAgents.instructions(
+                codeModeAgents && tools.codeModeCatalog !== undefined,
+                !Permission.Policy.isActionDenied(policy, "subagent"),
+              ),
           loaded.mcp,
           loaded.references,
           loaded.skills,
@@ -276,6 +296,7 @@ export const node = makeLocationNode({
   layer,
   deps: [
     Agent.node,
+    PluginHooks.node,
     CodeModeAgents.node,
     CodeModeApi.node,
     Model.node,
