@@ -1,6 +1,6 @@
 /**
- * Which tool calls may be waiting on Alexandre in the browser (`docs/browser-handoff.md`). browse's `handoff` and
- * `demonstrate` tools block until he clicks the in-page Continue (or the toolbar button), and report nothing over MCP
+ * Which tool calls may be waiting on Alexandre in the browser (`docs/browser-handoff.md`). `handoff` (which the plugin
+ * runs itself, `wait.ts`) and browse's `demonstrate` block until he clicks the in-page Continue, and report nothing
  * meanwhile, so such a call that is still running after `limits.graceMs` is taken as waiting.
  */
 import type { TabRef } from "../resources/adapters/browse-relay.js"

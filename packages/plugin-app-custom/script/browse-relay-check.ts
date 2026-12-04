@@ -1,29 +1,35 @@
 #!/usr/bin/env bun
 /**
- * End to end for browse resources and handoffs on browse 0.1.5 (`docs/browse-handoff-remoto.md`), isolated from any
- * live browse: its own relay (`browse serve` with `OPENCODE_BROWSER_HOME` in a temporary folder and its own port), a
- * headless Chromium with the unpacked extension paired through the official `relay-pairing.json`, a local login page,
- * the real resources hub with the real Chrome adapter, and the plugin's real browse hooks (`makeBrowseResources`,
- * `makeHandoffs`) for two simulated OpenCode sessions. It never talks to a relay on 19988.
+ * End to end for browse resources and handoffs on browse 0.1.5 to 0.3.0 (`docs/browse-handoff-remoto.md`), isolated
+ * from any live browse: its own relay (`browse serve` with `OPENCODE_BROWSER_HOME` in a temporary folder and its own
+ * port), a headless Chromium with the unpacked extension paired through the official `relay-pairing.json`, a local
+ * login page, the real resources hub with the real Chrome adapter, and the plugin's real browse hooks and handoff
+ * (`makeBrowseResources`, `makeHandoffs`, `makeHandoffExecute`) for two simulated OpenCode sessions. It never talks to
+ * a relay on 19988.
  *
- *   bun script/browse-relay-check.ts --browse <browse 0.1.5 binary> --extension <unpacked browse-extension-0.1.5> \
+ *   bun script/browse-relay-check.ts --browse <browse binary> --extension <unpacked browse extension, same version> \
  *     --chrome <Chromium or Chrome for Testing executable> [--port 19995] [--keep]
  *
  * It checks that each session's resource holds only the tabs its calls named or opened (one by a chosen id, a popup
  * included, never the other session's nor a CLI tab), that while Alexandre controls one the other session's call on
- * its tab is refused, measures `screenshot` latency and the live view's frame rate through the hub, and finishes a real
- * `handoff` by a viewer tap on its Continue card, as the iPhone does. Prints one JSON report; removes everything it
- * started unless `--keep`.
+ * its tab is refused, measures `screenshot` latency and the live view's frame rate through the hub, and runs the
+ * plugin's own `handoff`: the relay holds none, another session may read its tab but not act on it, Alexandre types
+ * into the page from the viewer and ends it by a tap on its Continue card, as the iPhone does, and two more end by
+ * timeout and by their tab closing. Prints one JSON report; removes everything it started unless `--keep`.
  */
 import { createHash, randomUUID } from "node:crypto"
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { parseArgs } from "node:util"
+import { Session } from "@opencode/schema/session"
+import { Tool } from "@opencode/schema/tool"
 import { Effect, Exit, Scope } from "effect"
 import { browseOwner, resultJson } from "../src/browser-handoff/calls.js"
 import { hubResources, makeHandoffs } from "../src/browser-handoff/index.js"
+import { relayPage } from "../src/browser-handoff/card.js"
 import { makeRegistry } from "../src/browser-handoff/registry.js"
+import { makeHandoffExecute, makeWaits, waitingRefusal } from "../src/browser-handoff/wait.js"
 import { callTool, imageOf, textOf } from "../src/resources/adapters/browse-relay.js"
 import { makeChromeAdapter } from "../src/resources/adapters/chrome.js"
 import { makeBrowseResources } from "../src/resources/browse.js"
@@ -179,6 +185,8 @@ try {
     graceMs: 3_000,
   })
   const registry = makeRegistry()
+  const waits = makeWaits()
+  const execute = makeHandoffExecute({ waits, page: relayPage() })
   const handoffs = makeHandoffs({
     registry,
     scope,
@@ -191,9 +199,18 @@ try {
   /** One browse call of a session through the plugin's hooks; `refused` is the plugin's refusal, if any. */
   const use = async (sessionID: string, tool: string, input: Record<string, unknown>, timeoutMs = 30_000) => {
     const event = { tool: `browse_${tool}`, sessionID, messageID: "msg_check", id: randomUUID(), input, agent: "build" }
+    const refusal = waitingRefusal(waits, event.tool, input)
+    if (refusal) return { refused: refusal }
     const before = await Effect.runPromiseExit(Effect.andThen(resources.before(event), handoffs.before(event)))
     if (Exit.isFailure(before)) return { refused: JSON.stringify(before.cause) }
-    const output = await callTool(tool, input, { timeoutMs }).then(
+    // `handoff` runs in the plugin, as the patched tool does in OpenCode; every other tool is the relay's.
+    const ran =
+      tool === "handoff"
+        ? Effect.runPromise(
+            execute(input, { sessionID: Session.ID.make(sessionID), id: Tool.CallID.make(event.id) }),
+          ).then((result) => ({ content: [{ type: "text" as const, text: JSON.stringify(result.output) }] }))
+        : callTool(tool, input, { timeoutMs })
+    const output = await ran.then(
       (result) => ({ text: textOf(result) }),
       (error: Error) => ({ error: error.message }),
     )
@@ -275,43 +292,65 @@ try {
   report.controlledFps = await rate()
   await client.control(resourceOne, "release")
 
-  // A real handoff on session one's tab, through the plugin's handoff hooks, then Alexandre's tap on its Continue card.
-  const handoff = use(
-    one,
-    "handoff",
-    { tab: opened, message: "Entre e clique em Continue", timeoutSeconds: 60 },
-    70_000,
-  )
+  // The plugin's own handoff on session one's tab, through its hooks: the relay holds no handoff, so Alexandre's input
+  // from the viewer reaches the page, while another session's call on the tab is refused.
+  const handoff = use(one, "handoff", { tab: opened, message: "Entre e clique em Continue", timeoutSeconds: 60 })
   await until(async () => registry.waiting().some((entry) => entry.resourceID === resourceOne), 15_000, "the handoff")
   const waiting = await client.get(resourceOne)
   report.handoffResource = { handoff: waiting.handoff, capabilities: waiting.capabilities, targetID: waiting.meta }
+  const blocked = await use(two, "click", { tab: opened, x: 5, y: 5 })
+  const reading = await use(two, "snapshot", { tab: opened })
+  checks.handoffLock = "refused" in blocked && !("refused" in reading)
+  const relayTab = (JSON.parse(textOf(await callTool("tabs", {}))) as { tabs: { tab: number; handoff?: unknown }[] })
+    .tabs
+  checks.relayHoldsNoHandoff = relayTab.find((item) => item.tab === opened)?.handoff === undefined
   await client.control(resourceOne, "take")
   viewer.ws.send(JSON.stringify({ type: "auth", ticket: (await client.ticket(resourceOne, "control")).ticket }))
-  const host = JSON.parse(
-    textOf(
-      await callTool("eval", {
-        tab: opened,
-        world: "isolated",
-        expression: `(() => { const host = [...document.documentElement.children].find((e) => { try { return e.matches(":popover-open") } catch { return false } }); const r = host.getBoundingClientRect(); return [r.right, r.bottom, innerWidth, innerHeight] })()`,
+  const evaluate = async <A>(expression: string) =>
+    JSON.parse(textOf(await callTool("eval", { tab: opened, world: "isolated", expression }))) as A
+  const tap = (x: number, y: number) =>
+    viewer.ws.send(
+      JSON.stringify({
+        type: "input",
+        events: [
+          { type: "touch", phase: "began", x, y },
+          { type: "touch", phase: "ended", x, y },
+        ],
       }),
-    ),
-  ) as [number, number, number, number]
-  // Continue sits at the card's bottom right, above the pill (the extension's page-status.ts layout).
-  const x = (host[0] - 64) / host[2]
-  const y = (host[1] - 74) / host[3]
-  const tapped = Date.now()
-  viewer.ws.send(
-    JSON.stringify({
-      type: "input",
-      events: [
-        { type: "touch", phase: "began", x, y },
-        { type: "touch", phase: "ended", x, y },
-      ],
-    }),
+    )
+  // Alexandre signs in from the viewer: a tap on the field, then text.
+  const field = await evaluate<[number, number, number, number]>(
+    `(() => { const r = document.querySelector("#user").getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2, innerWidth, innerHeight] })()`,
   )
+  tap(field[0] / field[2], field[1] / field[3])
+  await until(async () => (await evaluate<string>(`document.activeElement?.id ?? ""`)) === "user", 15_000, "the field")
+  viewer.ws.send(JSON.stringify({ type: "input", events: [{ type: "text", text: "alexandre" }] }))
+  await until(
+    async () => (await evaluate<string>(`document.querySelector("#user").value`)) === "alexandre",
+    15_000,
+    "the text",
+  )
+  checks.viewerInput = true
+  // Continue sits at the bottom right of the card, which is the page's last element (in the top layer).
+  const card = await evaluate<[number, number, number, number]>(
+    `(() => { const r = document.documentElement.lastElementChild.getBoundingClientRect(); return [r.right, r.bottom, innerWidth, innerHeight] })()`,
+  )
+  const tapped = Date.now()
+  tap((card[0] - 60) / card[2], (card[1] - 36) / card[3])
   const result = await handoff
   report.handoff = { result, tapToContinuedMs: Date.now() - tapped, end: viewer.ends }
   checks.handoff = "text" in result && result.text.includes('"continued"')
+  checks.cardGone = !(await evaluate<boolean>(`document.documentElement.lastElementChild.matches("[popover]")`))
+
+  // The other ways it ends: its timeout, and its tab closing.
+  const timed = await use(one, "handoff", { tab: opened, message: "Ninguém vem", timeoutSeconds: 2 })
+  const closing = use(two, "handoff", { tab: "work-mail", message: "Feche a aba", timeoutSeconds: 60 })
+  await until(async () => waits.list().length === 1, 10_000, "the second handoff")
+  await callTool("tabs", { action: "close", tab: named })
+  const closed = await closing
+  report.otherEnds = { timed, closed }
+  checks.timeout = "error" in timed && timed.error.includes('"timeout"')
+  checks.closed = "error" in closed && closed.error.includes('"closed"')
   report.viewerErrors = viewer.errors
   console.log(JSON.stringify({ ok: Object.values(checks).every(Boolean), checks, report }, null, 2))
 } finally {

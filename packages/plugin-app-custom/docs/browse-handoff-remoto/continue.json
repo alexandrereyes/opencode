@@ -1,0 +1,17 @@
+{
+  "method": "custom.browser-handoffs/continue",
+  "input": {
+    "id": "brw_5a1f0c2e9b7d4e3f8a6b1c0d2e4f6a8b"
+  },
+  "output": {
+    "continued": true
+  },
+  "otherwise": [
+    {
+      "while": "the handoff no longer waits, or it is a demonstration (which browse itself holds)",
+      "output": {
+        "continued": false
+      }
+    }
+  ]
+}

@@ -43,7 +43,10 @@ export const browseSettings = {
   noticeMs: 10_000,
 }
 
-/** A `tabs` list entry (browse 0.1.5): every agent tab and every lent one, whoever opened it. */
+/**
+ * A `tabs` list entry (browse 0.1.5 to 0.3.0): every agent tab and every lent one, whoever opened it. What 0.3.0
+ * adds (`window`, and `handoff` for one the relay holds) is not read.
+ */
 const ListedTab = Schema.Struct({
   tab: Schema.Int,
   url: Schema.String,

@@ -55,12 +55,23 @@ export const Changed = Schema.Struct({
 
 export const ListOutput = Schema.Struct({ data: Schema.Array(Handoff) })
 
+/**
+ * rev. 2026-12-04: Continue for a waiting handoff without a tap on its card (`browser-handoff.md`, "The plugin's own
+ * handoff"). `continued` is false when the handoff no longer waits, or is one the plugin does not hold (`demonstrate`).
+ */
+export const ContinueInput = Schema.Struct({ id: Schema.String })
+export const ContinueOutput = Schema.Struct({ continued: Schema.Boolean })
+
 export const Definition = Rpc.define({
   id: "custom.browser-handoffs",
   methods: {
     list: {
       input: Schema.toStandardSchemaV1(Schema.Struct({ sessionID: optional(Schema.String) })),
       output: Schema.toStandardSchemaV1(ListOutput),
+    },
+    continue: {
+      input: Schema.toStandardSchemaV1(ContinueInput),
+      output: Schema.toStandardSchemaV1(ContinueOutput),
     },
   },
   events: {

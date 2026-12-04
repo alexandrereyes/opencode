@@ -2,19 +2,22 @@
 /**
  * End to end for browse handoffs (`docs/browser-handoff.md`) against an owned sandbox started with
  * `OPENCODE_APNS_ORIGIN` pointing at MyAgents `script/fake-apns.ts`. Real Luna 6 / low runs call a fake browse MCP
- * (`test/fixture/browse-mcp.ts`, configured as `browse` in the test repository) whose `handoff` blocks until a release
- * file appears: no relay, no Chrome, nothing reaches Apple or a device.
+ * (`test/fixture/browse-mcp.ts`, configured as `browse` in the test repository), whose `handoff` the plugin runs itself
+ * against a fake relay this script serves (`test/fixture/browse-relay.ts`) and names in the sandbox's own browse state:
+ * no real relay, no Chrome, nothing reaches Apple or a device.
  *
  *   bun script/e2e-browser-handoff.ts --url http://127.0.0.1:4197 --home <sandbox home> --apns-log <jsonl>
  *
  * Scenarios: a handoff that waits shows in custom.browser-handoffs, Sessões (custom.navigation), the session family,
- * the Live Activity and one alert, and clears when the call continues; one cleared by interrupting the session; and
- * a browse call that is no handoff that never shows. `--keep-waiting` leaves one waiting session (for app captures) and
- * prints how to release it. Its sessions, repository and device are removed at the end otherwise.
+ * the Live Activity and one alert, and clears when the apps' `continue` ends it; one cleared by interrupting the
+ * session; and a browse call that is no handoff that never shows. `--keep-waiting` leaves one waiting session (for app
+ * captures; its fake relay ends with this script, so it waits until its timeout or an interruption). Its sessions,
+ * repository and device are removed at the end otherwise.
  */
 import { mkdir, rm } from "node:fs/promises"
 import path from "node:path"
 import { parseArgs } from "node:util"
+import { fakeRelay } from "../test/fixture/browse-relay"
 
 const args = parseArgs({
   args: Bun.argv.slice(2),
@@ -93,12 +96,25 @@ const alerts = async (sessionID: string) =>
     )
 
 const repo = path.join(home, "repos", `handoff-e2e-${token.slice(0, 8)}`)
-const releases = path.join(repo, ".releases")
+// The plugin and its hub find browse's relay as browse does. A sandbox keeps its own XDG directories, so the fake is
+// named there; one whose environment pins the relay would reach the real one instead.
+const environment = (await Bun.file(path.join(home, "environment.json")).json()) as Record<string, string | undefined>
+if (environment.OPENCODE_BROWSER_PORT || environment.OPENCODE_BROWSER_HOME)
+  throw new Error(
+    "The sandbox pins browse's relay (OPENCODE_BROWSER_PORT or OPENCODE_BROWSER_HOME): no fake can stand in",
+  )
+const relay = fakeRelay()
+const relayState = path.join(home, "xdg/state/browse/relays/19988/relay.json")
+const relayToken = environment.OPENCODE_BROWSE_RELAY_TOKEN_FILE
+  ? undefined
+  : path.join(home, "xdg/data/browse/relay-token")
 const owned: string[] = []
 const results: Record<string, unknown> = {}
 let keep = false
 try {
-  await mkdir(releases, { recursive: true })
+  await mkdir(repo, { recursive: true })
+  await Bun.write(relayState, JSON.stringify({ port: relay.port, pid: process.pid }))
+  if (relayToken && !(await Bun.file(relayToken).exists())) await Bun.write(relayToken, "e2e-fake-relay")
   await Bun.$`git init -q ${repo} && git -C ${repo} -c user.name=E2E -c user.email=e2e@example.invalid commit --allow-empty -qm init`.quiet()
   // The repository's `browse` replaces the real one for its sessions: the fake never reaches a relay or a browser.
   await Bun.write(
@@ -111,13 +127,11 @@ try {
             // The sandbox may disable its copy of the real browse; this one runs whatever the global says.
             disabled: false,
             command: [process.execPath, path.resolve(import.meta.dir, "../test/fixture/browse-mcp.ts")],
-            environment: { BROWSE_FAKE_RELEASE_DIR: releases, BROWSE_FAKE_TIMEOUT_MS: "240000" },
           },
         },
       },
     }),
   )
-  await Bun.write(path.join(repo, ".gitignore"), ".releases/\n")
   const create = async (title: string) => {
     const session = (
       await call<{ data: { id: string } }>("/api/session", {
@@ -194,15 +208,12 @@ try {
   if (args.values["keep-waiting"]) {
     keep = true
     console.log(
-      JSON.stringify(
-        { ok: true, keep: { sessionID: login, release: path.join(releases, "tab-1"), repo, deviceID }, results },
-        null,
-        2,
-      ),
+      JSON.stringify({ ok: true, keep: { sessionID: login, handoff: shown.id, repo, deviceID }, results }, null, 2),
     )
     process.exit(0)
   }
-  await Bun.write(path.join(releases, "tab-1"), "")
+  // Continue as the apps do it without a tap on the card.
+  expectEqual((await rpc<{ continued: boolean }>("custom.browser-handoffs/continue", { id: shown.id })).continued, true)
   await until(async () => ((await waiting(login)).length === 0 ? true : undefined), 15_000, "the handoff to clear")
   expectEqual((await row(login))?.browserText, undefined)
   await idle(login)
@@ -241,6 +252,8 @@ try {
     }
     await rm(repo, { recursive: true, force: true })
   }
+  await rm(relayState, { force: true })
+  await relay.stop(true)
 }
 
 function expectEqual<A>(actual: A, expected: A) {

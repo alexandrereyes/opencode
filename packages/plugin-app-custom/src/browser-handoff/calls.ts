@@ -90,4 +90,5 @@ export function closedGroup(name: string, input: unknown) {
     : undefined
 }
 
-const fieldsOf = (input: unknown) => Option.getOrElse(decodeFields(input), (): Record<string, unknown> => ({}))
+/** A call's input as its fields; none when it is no object. */
+export const fieldsOf = (input: unknown) => Option.getOrElse(decodeFields(input), (): Record<string, unknown> => ({}))

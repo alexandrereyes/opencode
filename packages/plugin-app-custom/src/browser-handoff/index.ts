@@ -1,13 +1,18 @@
 import { Session } from "@opencode/schema/session"
+import type { ToolDomain } from "@opencode/plugin/effect/tool"
+import { Tool } from "@opencode/schema/tool"
 import { Effect, Scope, Stream } from "effect"
 import type { Context } from "../context.js"
 import { Resources } from "../resources/rpc.js"
 import { hubSettings, makeHubClient, type HubClient } from "../resources/supervisor.js"
 import { relayEndpoint, type TabRef } from "../resources/adapters/browse-relay.js"
-import { browseOwner } from "./calls.js"
+import { browseName, browseOwner } from "./calls.js"
+import { relayPage, type HandoffPage } from "./card.js"
+import { handOffContent, handOffValue } from "./challenge.js"
 import { detect } from "./detect.js"
 import { limits, sharedRegistry, wire, type Entry, type Registry } from "./registry.js"
 import { BrowserHandoffs } from "./rpc.js"
+import { handoffDescription, makeHandoffExecute, sharedWaits, waitingRefusal, type Waits } from "./wait.js"
 
 /** The parts of the tool hooks' events this module reads. */
 export type Before = {
@@ -76,9 +81,9 @@ export interface HandoffResources {
 }
 
 /**
- * How a call that `execute.after` reports ended its handoff (browse 0.1.0 to 0.1.5). A call that returns ended with
- * Continue (`{"outcome":"continued","tab":…}`); any other outcome makes browse fail it with its JSON as the error text,
- * which the MCP tool reports as is:
+ * How a call that `execute.after` reports ended its handoff: the plugin's own `handoff` (`wait.ts`) and browse's
+ * `demonstrate` (0.1.0 to 0.3.0) answer alike. A call that returns ended with Continue
+ * (`{"outcome":"continued","tab":…}`); any other outcome fails it with its JSON as the error text:
  *
  * - `{"outcome":"timeout",…}` (its 10 minutes, or the call's `timeoutSeconds`) → `timeout`;
  * - `{"outcome":"cancelled",…}` (another handoff replaced it on the tab) → `cancelled`;
@@ -291,11 +296,102 @@ export function hubResources(
   }
 }
 
+/**
+ * The apps' Continue for waiting handoff `id` (`custom.browser-handoffs/continue`): ends its call's wait as a click on
+ * the card does. False when it no longer waits, or is not the plugin's to end (a demonstration).
+ */
+export function continueHandoff(registry: Pick<Registry, "waiting">, waits: Pick<Waits, "of">, id: string) {
+  const entry = registry.waiting().find((item) => item.id === id)
+  return (entry && waits.of(entry)?.settle("continued")) ?? false
+}
+
+/** How long after a Location starts the plugin looks for browse's tools to patch, before any call needs them. */
+const patchPolling = { everyMs: 500, times: 120 }
+
+/** browse's `handoff` as OpenCode registers it: the `browse` MCP server's tool. */
+export const handoffTool = "browse_handoff"
+
+/**
+ * Makes browse's `handoff` run in the plugin (`wait.ts`), with the plugin's description. MCP tools register on their
+ * own schedule and transforms apply in the order they were registered, so one registered before browse's tools exist
+ * changes nothing. The returned effect registers it again, last, once they do, and says whether the tool is patched.
+ */
+export const patchHandoffTool = Effect.fnUntraced(function* (
+  tools: Pick<ToolDomain, "transform" | "list">,
+  execute: Tool.Info["execute"],
+) {
+  const scope = yield* Effect.scope
+  let patched = false
+  const patch = tools.transform((editor) => {
+    patched = editor.get(handoffTool) !== undefined
+    editor.update(handoffTool, (tool) => {
+      tool.description = handoffDescription
+      tool.execute = execute
+    })
+  })
+  let applied = yield* patch
+  return Effect.gen(function* () {
+    const listed = yield* tools.list()
+    if (patched || !listed.some((tool) => tool.id === handoffTool)) return patched
+    const stale = applied
+    applied = yield* patch.pipe(Scope.provide(scope))
+    yield* stale.dispose
+    return patched
+  })
+})
+
+/**
+ * The plugin's own `handoff` and what guards it (`docs/browser-handoff.md`, "The plugin's own handoff" and
+ * "Captchas"). Registered ahead of the resources' browse hooks, so a call it refuses is never taken as using a tab.
+ */
+export const registerHandoffTool = Effect.fn("BrowserHandoffs.registerTool")(function* (
+  ctx: Pick<Context, "tool" | "session">,
+  page: HandoffPage = relayPage(),
+) {
+  const waits = sharedWaits()
+  const execute = makeHandoffExecute({ waits, page })
+  const ensurePatched = yield* patchHandoffTool(ctx.tool, execute)
+  // browse's tools arrive within seconds of a Location's start: patched then, no model step sees the relay's tool.
+  // After that the hooks below keep it patched (a browse server added later).
+  const settle = (left: number): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      if ((yield* ensurePatched) || left === 0) return
+      yield* Effect.sleep(patchPolling.everyMs)
+      yield* settle(left - 1)
+    })
+  yield* settle(patchPolling.times).pipe(Effect.forkScoped)
+  yield* ctx.session.hook("context", () => Effect.asVoid(ensurePatched))
+  yield* ctx.tool.hook("execute.before", (event) =>
+    Effect.gen(function* () {
+      const name = browseName(event.tool)
+      if (!name) return
+      yield* ensurePatched
+      const refusal = waitingRefusal(waits, event.tool, event.input)
+      if (refusal) return yield* new Tool.Error({ message: refusal })
+      // A request whose tools were read before the patch would hand off on the relay, which no app can finish.
+      if (name === "handoff" && event.info && event.info.execute !== execute)
+        return yield* new Tool.Error({
+          message: "browse handoff was still loading in this session. Call handoff again now with the same arguments.",
+        })
+    }),
+  )
+  yield* ctx.tool.hook("execute.after", (event) =>
+    Effect.sync(() => {
+      if (event.status !== "completed" || !browseName(event.tool)) return
+      const output = handOffValue(event.result.output)
+      const content = handOffContent(event.result.content)
+      if (output === event.result.output && content === event.result.content) return
+      event.result = { ...event.result, output, ...(content === undefined ? {} : { content }) }
+    }),
+  )
+})
+
 export const registerBrowserHandoffs = Effect.fn("BrowserHandoffs.register")(function* (
   ctx: Context,
   hub: HubClient = makeHubClient(hubSettings()),
 ) {
   const registry = sharedRegistry()
+  const waits = sharedWaits()
   const scope = yield* Effect.scope
   const registration = yield* ctx.rpc
     .register(BrowserHandoffs.Definition, {
@@ -306,6 +402,7 @@ export const registerBrowserHandoffs = Effect.fn("BrowserHandoffs.register")(fun
             .filter((entry) => request.sessionID === undefined || entry.sessionID === request.sessionID)
             .map(wire),
         })),
+      continue: (request) => Effect.sync(() => ({ continued: continueHandoff(registry, waits, request.id) })),
     })
     .pipe(Effect.orDie)
   const roots = new Map<string, string>()
@@ -328,6 +425,7 @@ export const registerBrowserHandoffs = Effect.fn("BrowserHandoffs.register")(fun
         .emit("changed", { sessionID, ...(ended ? { ended } : {}) })
         .pipe(Effect.catchCause((cause) => Effect.logWarning("Browser handoff changed event failed", { cause }))),
   })
+
   yield* ctx.tool.hook("execute.before", handoffs.before)
   yield* ctx.tool.hook("execute.after", handoffs.after)
   yield* ctx.event.subscribe({ types: endedTypes }).pipe(

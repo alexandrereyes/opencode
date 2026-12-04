@@ -31,7 +31,7 @@ import { registerQuotes } from "./quotes/index.js"
 import { registerQuestionDrafts } from "./question-drafts/index.js"
 import { registerLiveActivity } from "./live-activity/index.js"
 import { registerWatch } from "./watch/index.js"
-import { registerBrowserHandoffs } from "./browser-handoff/index.js"
+import { registerBrowserHandoffs, registerHandoffTool } from "./browser-handoff/index.js"
 import { registerToolDescriptions } from "./tool-descriptions/index.js"
 import { registerHost } from "./host/index.js"
 import { registerInstance } from "./instance/index.js"
@@ -67,6 +67,7 @@ export default Plugin.define({
       yield* registerDictation(ctx)
       yield* registerMacData(ctx)
       yield* registerDevice(ctx)
+      yield* registerHandoffTool(ctx)
       yield* registerResources(ctx)
       yield* registerRig(ctx)
       yield* registerQuotes(ctx)

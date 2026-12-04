@@ -55,6 +55,13 @@ test("the handoff list, its changes, the resource and the stream messages decode
   expect(ends.map((item) => item.reason)).toEqual(Object.values(Resources.handoffEndReasons))
   expect(ends.every((item) => item.kept === true)).toBe(true)
   expect(messages.find((item) => item.type === "error")?.message).toBe("not_allowed")
+  // rev. 2026-12-04: Continue without a tap on the card.
+  const proceed = await fixture("continue")
+  expect(Schema.decodeUnknownSync(BrowserHandoffs.ContinueInput)(proceed.input).id).toStartWith("brw_")
+  expect(Schema.decodeUnknownSync(BrowserHandoffs.ContinueOutput)(proceed.output)).toEqual({ continued: true })
+  expect(Schema.decodeUnknownSync(BrowserHandoffs.ContinueOutput)(proceed.otherwise[0].output)).toEqual({
+    continued: false,
+  })
   const focus = await fixture("focus")
   expect(Schema.decodeUnknownSync(Resources.FocusInput)(focus.input)).toEqual({ id: resource.id })
   expect(Schema.decodeUnknownSync(Resources.FocusOutput)(focus.output)).toEqual({})

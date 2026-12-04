@@ -1,7 +1,8 @@
 # Finishing a browse handoff from the apps
 
-Rev. 2026-11-22 (browse 0.1.5: every agent sees every tab, so the plugin keeps which tabs are a session's; chosen tab
-ids). Earlier: 2026-11-16 (browse 0.1.0: an OpenCode session's tabs instead of browse sessions, browse's tools instead
+Rev. 2026-12-04 (browse 0.3.0: the handoff and its Continue card are the plugin's, `browser-handoff.md`, "The plugin's
+own handoff"; nothing changes for the apps). Earlier: 2026-11-22 (browse 0.1.5: every agent sees every tab, so the
+plugin keeps which tabs are a session's; chosen tab ids), 2026-11-16 (browse 0.1.0: an OpenCode session's tabs instead of browse sessions, browse's tools instead
 of CDP), 2026-11-09 (the resource lasts while agents use the browser; the handoff happens on it), 2026-11-08 (calls
 without `session`), 2026-11-07. Contract between this plugin and the MyAgents apps for **finishing a browse handoff
 from the iPhone or the Mac**: the existing resource viewer (`resources.md`) shows the agent's tab in Alexandre's real
@@ -9,9 +10,10 @@ Chrome, takes his touches and keyboard (secure entry for passwords) and lets him
 It builds on `browser-handoff.md` (a handoff that waits is "Precisa de você"). Findings that hold since rev. 2026-11-22,
 checked end to end against browse 0.1.5 (`script/browse-relay-check.ts`): the relay gives clients its tools only (no CDP,
 no sessions) and, since browse 0.1.1, no owners either: every call lists and may use every agent tab and every lent
-one, so which tabs are a session's is known only to this plugin (section "Sessions and tabs"); Continue lives in a
-closed shadow root and checks `isTrusted`, which browse's own `click` satisfies (the relay dispatches it as trusted
-input, also while the `handoff` call waits on that tab), and nothing else (no relay route, no tool) ends a handoff.
+one, so which tabs are a session's is known only to this plugin (section "Sessions and tabs"). Since rev. 2026-12-04,
+checked end to end against browse 0.1.5 and 0.3.0: the handoff is the plugin's, not the relay's (from browse 0.2.0 a
+handoff the relay holds refuses the viewer's input on its tab); its Continue lives in a closed shadow root in browse's
+isolated world and counts only real input, which browse's own `click` is (the relay dispatches it as trusted input).
 Change it only compatibly and update this file with the change.
 
 Normative examples: `docs/browse-handoff-remoto/*.json` (decoded by `test/browse-handoff-remoto-contract.test.ts`; the
@@ -157,11 +159,12 @@ handoff waits on the resource, so an item without it (or an older server) offers
   3. `rpc.custom.resources.changed { ids }`. The resource **stays**, as section 0's: without `handoff`, with
      `browseCapabilities`, its earlier `purpose` (or none), no control; `get`, `snapshot`, `ticket` and `control` answer
      as for any resource. `kept: true` on the `end` says so: a viewer may open it again with a new ticket.
-- **Outcomes** (browse 0.1.0 to 0.1.5 answer `{"outcome": …, "tab": …}`): `completed` — Continue, on the card or the
-  browse toolbar button; `timeout` — browse gave up waiting (its 10 minutes, or the call's `timeoutSeconds`);
-  `cancelled` — the call, its Code Mode `execute` or its session was interrupted, deleted or archived, another handoff
-  replaced it on the same tab, or the relay stopped the call; `failed` — the tab closed (`closed`) or the call failed otherwise (the relay
-  went away, an unresponsive browser).
+- **Outcomes** (the call answers `{"outcome": …, "tab": …}`): `completed` — Continue, on the card or (rev.
+  2026-12-04) through `custom.browser-handoffs/continue` (`continue.json`); `timeout` — the wait ran out (10 minutes,
+  or the call's `timeoutSeconds`); `cancelled` — the call, its Code Mode `execute` or its session was interrupted,
+  deleted or archived, or another handoff replaced it on the same tab; `failed` — the tab closed (`closed`) or the call
+  failed otherwise. A demonstration, which browse still holds, also ends `completed` on browse's toolbar button and
+  `cancelled` or `failed` when the relay stops it or goes away.
 
 ## 3. Capabilities and server-side locks
 
@@ -196,6 +199,7 @@ What the server enforces, whatever the app shows:
 | Relay token                             | Read from browse's data directory per request, only inside the plugin and the hub's adapter; never logged, returned, put in `meta` or written to a new file.         |
 | Typed text                              | `text` inputs (passwords included) are never logged by the hub or the adapter; a failed `type` reports no relay message.                                             |
 | The agents while he controls it         | The session's browse calls, any session's call on the resource's tabs, and shell commands on them are refused (section 0).                                           |
+| The agents while a handoff waits        | Rev. 2026-12-04: any session's browse call that would act on the handoff's tab is refused; reading it is allowed (`browser-handoff.md`, "The plugin's own handoff"). |
 
 ### Live view (rev. 2026-11-16, rev. 2026-11-22)
 
@@ -291,6 +295,12 @@ ID such as `mcp-9ccafeff`, `targetID` and `tabs[].id` are numeric strings the ap
 "tab", target }`); the viewer receives fewer frames per second; "Abrir no Chrome" always takes the AppleScript path;
 `end`, `kept`, the capabilities and the order of events at a handoff's end are unchanged.
 
+Rev. 2026-12-04, with an app built for rev. 2026-11-22: nothing to change. The viewer, the resource, the events, the
+outcomes and the order at a handoff's end are the same; the Continue card Alexandre taps is drawn by the plugin instead
+of browse (same corner, a different look, and a second button that moves it). New and optional: the
+`custom.browser-handoffs/continue` method, for an app button that continues without a tap on the card. During a
+demonstration on browse 0.2.0 or later the viewer's input is refused by the relay (`error input_failed`).
+
 Rev. 2026-11-22, with an app built for rev. 2026-11-16: nothing to change. Resource IDs, `meta` (`targetID` stays
 browse's integer, never a chosen id), the stream's `meta.tabs`, the events and the RPC are the same. What the app may
 notice: a resource's tab list can change while it is open (a popup joins, another session takes a tab; a `meta` with
@@ -336,12 +346,15 @@ browse: <owner>, targetID: <tab> }`, `capabilities` and `handoff`. The relay end
   (`OpenCode-Browser-Client-Pid`): browse would then keep a managed relay alive as long as the hub lives.
 - **The hub's log stays empty** (`<state>/resources-hub/hub.log`) unless something fails: it logs no routine events,
   and never inputs.
-- **End to end**: `script/browse-relay-check.ts` runs a real browse 0.1.5 relay in a temporary home on its own port
-  (never 19988), a headless Chromium with the unpacked extension paired through `relay-pairing.json`, a local login page,
-  and the real hub with the real Chrome adapter behind the plugin's real hooks for two simulated sessions (one with a
-  chosen tab id): each resource holds only its own tabs, a call of one session on the other's tab is refused while
-  Alexandre controls it, `screenshot` latency and the stream's frame rate are measured, and a real `handoff` ends
-  `continued` from a viewer's tap on its card. On macOS a headless Chrome needs `--use-mock-keychain` (else it waits on
+- **End to end**: `script/browse-relay-check.ts` runs a real browse relay (0.1.5 and 0.3.0 both pass, 2026-12-04) in a
+  temporary home on its own port (never 19988), a headless Chromium with the unpacked extension paired through
+  `relay-pairing.json`, a local login page, and the real hub with the real Chrome adapter behind the plugin's real hooks
+  for two simulated sessions (one with a chosen tab id): each resource holds only its own tabs, a call of one session on
+  the other's tab is refused while Alexandre controls it, `screenshot` latency and the stream's frame rate are
+  measured, and the plugin's `handoff` is exercised whole: the relay lists no handoff for the tab, another session's
+  click on it is refused while its snapshot runs, Alexandre types into the page from the viewer, a viewer's tap on the
+  card ends it `continued` (about 1 to 2 s after the tap) and takes the card away, and two more end `timeout` and
+  `closed`. On Linux in a container, Chromium also needs `--no-sandbox` (a wrapper script as `--chrome`). On macOS a headless Chrome needs `--use-mock-keychain` (else it waits on
   a Keychain prompt and the extension never connects). `script/e2e-browser-handoff.ts` checks every surface with real
   models against a fake browse MCP.
 
@@ -359,4 +372,5 @@ browse: <owner>, targetID: <tab> }`, `capabilities` and `handoff`. The relay end
 | `push-browser.json`                   | the APNs body (built by `notifications/index.ts` `body`)             |
 | `../live-activity/state-browser.json` | Live Activity state with a `browser` attention and its `resourceID`  |
 | `focus.json`                          | `custom.resources/focus` input, output and its errors                |
+| `continue.json`                       | `custom.browser-handoffs/continue` input and its two outputs         |
 | `machine-identity.json`               | the machine identity's prefix, encoding and test vectors             |

@@ -4,7 +4,7 @@ import path from "node:path"
 import { Option, Schema } from "effect"
 
 /**
- * A client of browse's relay (browse 0.1.5, `docs/browse-handoff-remoto.md`): its tools over `POST /tools/call`, as
+ * A client of browse's relay (browse 0.1.5 to 0.3.0, `docs/browse-handoff-remoto.md`): its tools over `POST /tools/call`, as
  * the agent's own browse MCP server calls them. browse gives clients no CDP and no sessions, and since 0.1.1 no owners
  * either: every call sees and may use every tab, by browse's integer `tab` or a chosen id (`work-mail`). Which tabs are
  * an OpenCode session's is the plugin's to know (`BrowseTab`).
