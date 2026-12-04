@@ -51,6 +51,30 @@ describe("SessionRunCoordinator", () => {
     }),
   )
 
+  it.effect("a resume that joins a wake skipped as idle still runs", () =>
+    Effect.gen(function* () {
+      const checking = yield* Deferred.make<void>()
+      const gate = yield* Deferred.make<void>()
+      const events: string[] = []
+      const coordinator = yield* SessionRunCoordinator.make<string, never>({
+        idle: () => Deferred.succeed(checking, undefined).pipe(Effect.andThen(Deferred.await(gate)), Effect.as(true)),
+        started: () => Effect.sync(() => void events.push("started")),
+        drain: (_key, force) => Effect.sync(() => void events.push(force ? "forced drain" : "drain")),
+        settled: () => Effect.sync(() => void events.push("settled")),
+      })
+
+      yield* coordinator.wake("session")
+      yield* Deferred.await(checking)
+      // The resume lands while the wake is still deciding whether it has anything to drain.
+      const resumed = yield* coordinator.run("session").pipe(Effect.forkChild({ startImmediately: true }))
+      yield* Deferred.succeed(gate, undefined)
+      yield* Fiber.join(resumed)
+
+      expect(events).toEqual(["started", "forced drain", "settled"])
+      expect(yield* coordinator.isActive("session")).toBe(false)
+    }),
+  )
+
   it.effect("starts execution when woken while idle", () =>
     Effect.gen(function* () {
       const drained = yield* Deferred.make<void>()
