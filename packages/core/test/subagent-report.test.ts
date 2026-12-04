@@ -91,12 +91,15 @@ describe("SubagentReport settlement", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, () => Effect.void)
+      const drained: SessionID[] = []
+      const context = yield* buildExecution(scope, (input) => Effect.sync(() => void drained.push(input.sessionID)))
       const execution = Context.get(context, SessionExecution.Service)
 
-      yield* execution.wake(child)
-      yield* execution.awaitIdle(child)
+      // A wake with nothing to promote starts no execution in this fork; an explicit resume always does, and
+      // returns once that execution settled.
+      yield* execution.resume(child)
       yield* execution.awaitIdle(parent)
+      expect(drained).toEqual([child])
       expect(yield* claims(database)).toEqual({ [parent]: false, [child]: false })
       expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
 
@@ -139,13 +142,15 @@ describe("SubagentReport settlement", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, () => Effect.void)
+      const drained: SessionID[] = []
+      const context = yield* buildExecution(scope, (input) => Effect.sync(() => void drained.push(input.sessionID)))
       const execution = Context.get(context, SessionExecution.Service)
 
-      // A wake with nothing to promote starts no execution in this fork; an explicit resume always does.
-      yield* execution.resume(child).pipe(Effect.ignore, Effect.forkScoped({ startImmediately: true }))
-      yield* execution.awaitIdle(child)
+      // A wake with nothing to promote starts no execution in this fork; an explicit resume always does, and
+      // returns once that execution settled.
+      yield* execution.resume(child)
       yield* execution.awaitIdle(parent)
+      expect(drained).toEqual([child])
       expect(yield* claims(database)).toEqual({ [parent]: false, [child]: false })
       expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
 
@@ -384,12 +389,14 @@ describe("SubagentReport settlement", () => {
 
       const scope = yield* Scope.make()
       yield* Effect.addFinalizer(() => Scope.close(scope, Exit.void))
-      const context = yield* buildExecution(scope, () => Effect.void)
+      const drained: SessionID[] = []
+      const context = yield* buildExecution(scope, (input) => Effect.sync(() => void drained.push(input.sessionID)))
       const execution = Context.get(context, SessionExecution.Service)
 
-      // Empty wake and manual compaction both settle without a completed answer.
-      yield* execution.wake(child)
-      yield* execution.awaitIdle(child)
+      // An empty run and manual compaction both settle without a completed answer. A wake with nothing to promote
+      // starts no execution in this fork, so the empty run is an explicit resume.
+      yield* execution.resume(child)
+      expect(drained).toEqual([child])
       const inbox = yield* SessionInbox.Service
       yield* inbox.admitCompaction({
         id: SessionMessage.ID.create(),
@@ -398,6 +405,7 @@ describe("SubagentReport settlement", () => {
       })
       yield* execution.wake(child)
       yield* execution.awaitIdle(child)
+      expect(drained).toEqual([child, child])
       expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
 
       // A background Job promised a report marker: an empty run must clear it with NO_TEXT.
