@@ -4,7 +4,7 @@ import { Effect, Exit, Schema, Scope } from "effect"
 import { Session } from "@opencode/schema/session"
 import { Project } from "@opencode/schema/project"
 import { AbsolutePath } from "@opencode/schema/schema"
-import { browseOwner, callTab, closedGroup, namedTabs, resultJson } from "../src/browser-handoff/calls"
+import { browseOwner, callTab, closedGroup, namedTabs, normalizeTabs, resultJson } from "../src/browser-handoff/calls"
 import { detect, maxMessage, messages } from "../src/browser-handoff/detect"
 import {
   afterOutcome,
@@ -71,6 +71,24 @@ test("a session's resource ID, the tab a call works in and every tab it names", 
   expect(namedTabs("navigate", { url: "x" })).toEqual([])
   expect(closedGroup("tabs", { action: "close", group: "loja" })).toBe("loja")
   expect(closedGroup("tabs", { action: "list", group: "loja" })).toBeUndefined()
+})
+
+test("numeric-string tab and tabs arguments are coerced to integers while chosen slugs stay strings", () => {
+  expect(normalizeTabs({ ref: "e2", tab: "701215742" })).toEqual({ ref: "e2", tab: 701215742 })
+  expect(normalizeTabs({ tab: " 42 " })).toEqual({ tab: 42 })
+  expect(normalizeTabs({ action: "close", tab: "3", tabs: ["4", "work-mail", 5] })).toEqual({
+    action: "close",
+    tab: 3,
+    tabs: [4, "work-mail", 5],
+  })
+  const unchanged = { tab: "work-mail", tabs: [3, "work-mail"], id: "123" }
+  expect(normalizeTabs(unchanged)).toBe(unchanged)
+  const numeric = { tab: 7, ref: "e1" }
+  expect(normalizeTabs(numeric)).toBe(numeric)
+  const huge = { tab: "999999999999999999999999" }
+  expect(normalizeTabs(huge)).toBe(huge)
+  expect(normalizeTabs(null)).toBeNull()
+  expect(normalizeTabs("701215742")).toBe("701215742")
 })
 
 /** One Location's handoffs over a shared registry, with a short grace period on the real clock. */

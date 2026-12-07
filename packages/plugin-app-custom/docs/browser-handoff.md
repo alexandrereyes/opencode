@@ -1,6 +1,8 @@
 # Browser handoffs
 
-Rev. 2026-12-04 (browse 0.3.0: the plugin runs `handoff` itself; captchas are handed off at once). Earlier: 2026-11-22
+Rev. 2026-12-07 (refuse browser-driving `browse` CLI commands in `shell` while the `browse` MCP is active; coerce
+numeric-string `tab`/`tabs` on `browse` MCP calls for providers that flatten union schemas). Earlier: 2026-12-04
+(browse 0.3.0: the plugin runs `handoff` itself; captchas are handed off at once), 2026-11-22
 (browse 0.1.5: a handoff's `tab` may be a chosen id), 2026-11-16 (browse 0.1.0: its `handoff` and `demonstrate`
 tools), 2026-11-07. When an agent drives Alexandre's Chrome through [browse](https://github.com/anomalyco/browse) and
 asks him to do something only a person can (login, 2FA, captcha, payment), the `handoff` tool blocks until he clicks
@@ -60,7 +62,14 @@ Alexandre holds control (`browse-handoff-remoto.md`, section 0), which stays as 
 - The replacement is installed once browse's tools are registered, which the plugin looks for during the first minute
   of a Location and again on every model step and browse call. A `handoff` in a model step that began before that (a
   session resumed in the first seconds after a server start) is told to call again, which then works.
-- The card is in the page's top document. The shell and the `browse` CLI are not covered by the refusal above.
+- The card is in the page's top document.
+- **Shell CLI guard and numeric tab coercion (rev. 2026-12-07).** While a Location has `browse` MCP tools registered,
+  `shell` commands that invoke a browser-driving `browse` CLI subcommand (`handoff`, `demonstrate`, `navigate`, `click`,
+  `tabs`, `execute`, etc.) are refused before execution and redirected to the matching MCP tool, so handoffs never
+  bypass notifications or remote control and page calls stay tracked; setup/admin commands (`status`, `update`,
+  `restart`, `--help`, `--version`) and remote `ssh`/`docker` commands stay allowed. On `browse` MCP calls, numeric
+  string `tab` and `tabs` arguments (e.g. `"701215742"`) are coerced to integers before execution so providers that
+  flatten JSON Schema `["integer", "string"]` unions do not fail with invalid chosen-slug errors.
 
 ## Captchas (rev. 2026-12-04)
 

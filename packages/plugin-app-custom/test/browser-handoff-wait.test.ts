@@ -13,6 +13,7 @@ import { it, testEffect } from "../../core/test/lib/effect"
 import { executeTool, registerToolPlugin, toolIdentity, toolNodeReplacements } from "../../core/test/lib/tool"
 import type { HandoffPage, Look } from "../src/browser-handoff/card"
 import { captchaInstruction, handOffContent, handOffValue } from "../src/browser-handoff/challenge"
+import { browseCliRefusal, browseCliSubcommand } from "../src/browser-handoff/cli"
 import {
   handoffDescription,
   makeHandoffExecute,
@@ -275,6 +276,8 @@ test("browse 0.3.0's advice to try a captcha first becomes a handoff at once, wh
 // The real tool registry and hooks: the plugin's tool hooks are registered first, browse's MCP tools arrive later.
 const fake = tab(["continued"])
 const relay: string[] = []
+const relayInputs: unknown[] = []
+const shellRuns: string[] = []
 const pluginNode = LayerNode.make({
   name: "test/browser-handoff-tool",
   layer: Layer.effectDiscard(
@@ -293,6 +296,27 @@ const registry = testEffect(
   AppNodeBuilder.build(LayerNode.group([ToolRegistry.node, PluginHooks.node, pluginNode]), toolNodeReplacements()),
 )
 
+const shellTool = Effect.gen(function* () {
+  const tools = yield* ToolRegistry.Service
+  yield* tools.transform((editor) => {
+    editor.add({
+      name: "shell",
+      options: { codemode: false },
+      description: "shell",
+      input: { type: "object" as const, properties: { command: { type: "string" as const } } },
+      output: {},
+      execute: (input) =>
+        Effect.sync(() => {
+          const command =
+            typeof input === "object" && input !== null && "command" in input ? String(input.command) : ""
+          shellRuns.push(command)
+          return { output: { command } }
+        }),
+    })
+  })
+  return tools
+})
+
 /** browse's tools as its MCP server registers them, each recording that the relay was reached. */
 const browseTools = Effect.gen(function* () {
   const tools = yield* ToolRegistry.Service
@@ -302,10 +326,11 @@ const browseTools = Effect.gen(function* () {
     description: `browse's own ${name}`,
     input: { type: "object" as const, properties: {} },
     output: {},
-    execute: () => Effect.sync(() => (relay.push(name), { output })),
+    execute: (input: unknown) => Effect.sync(() => (relay.push(name), relayInputs.push(input), { output })),
   })
   yield* tools.transform((editor) => {
     editor.add(reach("handoff", { outcome: "continued", tab: 0 }))
+    editor.add(reach("click", { clicked: "e2" }))
     editor.add(
       reach("navigate", {
         tab: 3,
@@ -375,7 +400,104 @@ registry.live("browse's handoff runs in the plugin, never on the relay, as a dir
       call("call_4", "browse_navigate", { tab: 3, url: "https://loja.example" }),
     )
     expect(blocked.error?.message).toStartWith("browse blocked navigate: a handoff is waiting on the user in this tab")
-    expect(relay).toEqual(["navigate"])
+    // Numeric-string tab arguments are coerced before both the wait check and the relay call.
+    const blockedStringTab = yield* executeTool(
+      tools,
+      call("call_5", "browse_click", { tab: "3", ref: "e2" }),
+    )
+    expect(blockedStringTab.error?.message).toStartWith(
+      "browse blocked click: a handoff is waiting on the user in this tab",
+    )
+    waits.remove("wait_1")
+    relayInputs.length = 0
+    const clicked = yield* executeTool(tools, call("call_6", "browse_click", { tab: "701215742", ref: "e2" }))
+    expect(clicked).toMatchObject({ status: "completed", output: { clicked: "e2" } })
+    expect(relayInputs).toEqual([{ tab: 701215742, ref: "e2" }])
+    expect(relay).toEqual(["navigate", "click"])
+  }),
+)
+
+test("browseCliSubcommand flags browser-driving CLI calls and allows admin commands, help and mentions", () => {
+  expect(
+    browseCliSubcommand(
+      `browse handoff --json '{"tab": 701215739, "timeoutSeconds": 300, "message": "Faça login"}'`,
+    ),
+  ).toBe("handoff")
+  expect(browseCliSubcommand("/opt/homebrew/bin/browse navigate https://appstoreconnect.apple.com/apps")).toBe(
+    "navigate",
+  )
+  expect(browseCliSubcommand("browse click e2 --tab 701215742 && sleep 2 && browse snapshot --tab 701215742")).toBe(
+    "click",
+  )
+  expect(browseCliSubcommand("browse snapshot --tab 3 && browse handoff --tab 3 --message 'Entre'")).toBe("handoff")
+  expect(browseCliSubcommand("FOO=1 timeout -k 5 310 browse demonstrate --tab 3")).toBe("demonstrate")
+  expect(browseCliSubcommand("sh -c 'browse eval \"document.title\" --tab 7'")).toBe("eval")
+  expect(browseCliSubcommand("mac -C /repo browse click e1 --tab 3")).toBe("click")
+  expect(browseCliSubcommand("echo $(browse snapshot --tab 3)")).toBe("snapshot")
+  expect(browseCliSubcommand("bash <<EOF\nbrowse navigate https://example.com\nEOF")).toBe("navigate")
+
+  for (const allowed of [
+    "browse --help",
+    "browse --version",
+    "browse version",
+    "browse status",
+    "browse status --json",
+    "browse update",
+    "browse update --check",
+    "browse restart",
+    "browse install",
+    "browse tools",
+    "browse pair --revoke navigate",
+    "browse handoff --help",
+    "browse navigate -h",
+    "which browse && browse --help | head -n 40",
+    "ls -la /opt/homebrew/bin/browse",
+    `rg "browse handoff" packages/`,
+    `git commit -m "fix browse handoff"`,
+    "ssh host browse navigate https://example.com",
+    "docker exec app browse click e1 --tab 3",
+    "cat <<EOF > note.txt\nbrowse handoff --tab 3\nEOF",
+  ])
+    expect(browseCliSubcommand(allowed)).toBeUndefined()
+
+  expect(browseCliRefusal("handoff")).toContain("browse_handoff")
+  expect(browseCliRefusal("handoff")).toContain("notifications")
+  expect(browseCliRefusal("navigate")).toContain("browse_navigate")
+})
+
+registry.live("shell refuses browser-driving browse CLI calls only when browse MCP tools are registered", () =>
+  Effect.gen(function* () {
+    shellRuns.length = 0
+    const tools = yield* shellTool
+    // Without browse MCP tools registered, the CLI is not refused.
+    const beforeMcp = yield* executeTool(
+      tools,
+      call("call_sh_1", "shell", { command: "browse navigate https://example.com" }),
+    )
+    expect(beforeMcp.status).toBe("completed")
+    expect(shellRuns).toEqual(["browse navigate https://example.com"])
+
+    yield* browseTools
+    const blockedHandoff = yield* executeTool(
+      tools,
+      call("call_sh_2", "shell", {
+        command: `browse handoff --json '{"tab": 701215739, "message": "Login"}'`,
+      }),
+    )
+    expect(blockedHandoff.status).toBe("error")
+    expect(blockedHandoff.error?.message).toContain("browse_handoff")
+
+    const blockedNav = yield* executeTool(
+      tools,
+      call("call_sh_3", "shell", { command: "browse navigate https://appstoreconnect.apple.com" }),
+    )
+    expect(blockedNav.status).toBe("error")
+    expect(blockedNav.error?.message).toContain("browse_navigate")
+
+    // Setup and diagnostic commands keep working even while browse MCP tools are registered.
+    const allowedStatus = yield* executeTool(tools, call("call_sh_4", "shell", { command: "browse status --json" }))
+    expect(allowedStatus.status).toBe("completed")
+    expect(shellRuns).toEqual(["browse navigate https://example.com", "browse status --json"])
   }),
 )
 

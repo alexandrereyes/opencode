@@ -7,9 +7,10 @@ import type { Context } from "../context.js"
 import { Resources } from "../resources/rpc.js"
 import { hubSettings, makeHubClient, type HubClient } from "../resources/supervisor.js"
 import { relayEndpoint, type TabRef } from "../resources/adapters/browse-relay.js"
-import { browseName, browseOwner } from "./calls.js"
+import { browseName, browseOwner, normalizeTabs } from "./calls.js"
 import { relayPage, type HandoffPage } from "./card.js"
 import { captchaInstruction, handOffContent, handOffValue, offersBrowse } from "./challenge.js"
+import { browseCliRefusal, browseCliSubcommand } from "./cli.js"
 import { detect } from "./detect.js"
 import { limits, sharedRegistry, wire, type Entry, type Registry } from "./registry.js"
 import { BrowserHandoffs } from "./rpc.js"
@@ -380,8 +381,23 @@ export const registerHandoffTool = Effect.fn("BrowserHandoffs.registerTool")(fun
   yield* ctx.session.hook("generate", instruct)
   yield* ctx.tool.hook("execute.before", (event) =>
     Effect.gen(function* () {
+      if (event.tool === "shell") {
+        const command =
+          typeof event.input === "object" &&
+          event.input !== null &&
+          "command" in event.input &&
+          typeof event.input.command === "string"
+            ? event.input.command
+            : undefined
+        const subcommand = command ? browseCliSubcommand(command) : undefined
+        if (!subcommand) return
+        const registered = yield* ctx.tool.list()
+        if (!registered.some((tool) => tool.id.startsWith("browse_"))) return
+        return yield* new Tool.Error({ message: browseCliRefusal(subcommand) })
+      }
       const name = browseName(event.tool)
       if (!name) return
+      event.input = normalizeTabs(event.input)
       yield* ensurePatched
       const refusal = waitingRefusal(waits, event.tool, event.input)
       if (refusal) return yield* new Tool.Error({ message: refusal })

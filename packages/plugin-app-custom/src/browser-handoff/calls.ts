@@ -55,6 +55,33 @@ export function tabRef(value: unknown): TabRef | undefined {
 }
 
 /**
+ * Coerces numeric-string `tab` and `tabs` entries (`"701215742"` → `701215742`) on browse calls: providers that flatten
+ * JSON Schema union types (`["integer", "string"]`) cause models to pass tab numbers as strings, which browse rejects
+ * as invalid chosen slugs. Chosen slugs (`"work-mail"`) and already-typed values are left untouched.
+ */
+export function normalizeTabs(input: unknown): unknown {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) return input
+  const rawTab = "tab" in input ? input.tab : undefined
+  const tab = coerceTabNumber(rawTab)
+  const rawTabs = "tabs" in input && Array.isArray(input.tabs) ? input.tabs : undefined
+  const tabs = rawTabs?.map((item) => coerceTabNumber(item) ?? item)
+  const tabsChanged =
+    tabs !== undefined && rawTabs !== undefined && tabs.some((item, index) => item !== rawTabs[index])
+  if (tab === undefined && !tabsChanged) return input
+  return {
+    ...input,
+    ...(tab === undefined ? {} : { tab }),
+    ...(tabsChanged ? { tabs } : {}),
+  }
+}
+
+function coerceTabNumber(value: unknown): number | undefined {
+  if (typeof value !== "string") return undefined
+  const num = tabNumber(value)
+  return num !== undefined && Number.isSafeInteger(num) ? num : undefined
+}
+
+/**
  * The tab a browse call works in, which its session's resource follows: the `tab` it names (as browse's integer when
  * the result says it), else the one it opened (`navigate` without `tab`, `tabs` with `action: "new"`), as its result
  * says. `tabs` naming tabs closes them: no tab to follow.
