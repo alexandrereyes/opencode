@@ -106,6 +106,12 @@ export const registerMaster = Effect.fn("Master.register")(function* (ctx: Conte
       yield* rememberModel(ctx, event.model)
     }),
   )
+  // A summary request carries the same tools as the request it summarizes, so the provider reuses its cache.
+  yield* ctx.session.hook("compaction", (event) =>
+    Effect.sync(() => {
+      if (event.agent === agentID) delete event.tools.subagent
+    }),
+  )
   yield* ctx.event.subscribe().pipe(
     Stream.filter(
       (event): event is Extract<typeof event, ModelEvent> =>

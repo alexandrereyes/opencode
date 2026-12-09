@@ -4,7 +4,7 @@ import { Effect } from "effect"
 
 const provider = { providerID: "antigravity" }
 
-export function describeDelegation(event: Pick<SessionHooks["context"], "system" | "tools">) {
+export function describeDelegation(event: Pick<SessionHooks["context" | "compaction"], "system" | "tools">) {
   const subagent = event.tools.subagent
   if (!subagent) return
   // agy can omit the largest MCP declarations. The per-request roster belongs in context, not in its tool budget.
@@ -32,4 +32,8 @@ export const registerAntigravity = Effect.fn("Antigravity.register")(function* (
     provider,
   )
   yield* ctx.session.hook("context", (event) => Effect.sync(() => describeDelegation(event)), provider)
+  // A summary request repeats the conversation's request so the worker answers it from the conversation the CLI
+  // already holds, in its cache. With the roster back in the tool declaration, the worker saw other instructions
+  // and tools, ended the running turn and read the whole context again.
+  yield* ctx.session.hook("compaction", (event) => Effect.sync(() => describeDelegation(event)), provider)
 })
