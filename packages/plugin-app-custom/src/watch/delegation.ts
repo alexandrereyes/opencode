@@ -71,6 +71,7 @@ type MasterEvent =
       readonly data: { readonly sessionID: string; readonly metadata: Readonly<Record<string, unknown>> }
     }
   | { readonly type: "session.text.ended"; readonly data: { readonly sessionID: string; readonly text: string } }
+  | { readonly type: "session.step.ended"; readonly data: { readonly sessionID: string; readonly finish: string } }
   | {
       readonly type:
         | "session.tool.failed"
@@ -88,6 +89,7 @@ const masterTypes: ReadonlySet<string> = new Set<MasterEvent["type"]>([
   "session.tool.called",
   "session.tool.progress",
   "session.text.ended",
+  "session.step.ended",
   "session.tool.failed",
   "session.step.failed",
   "session.execution.succeeded",
@@ -123,9 +125,12 @@ export function makeDelegator(ctx: DelegationContext, output: DelegationOutput, 
     itemID: undefined as string | undefined,
     promptID: undefined as string | undefined,
     waiting: false,
+    terminalPending: false,
     subscribed: false,
     lastSpokenAt: -Infinity,
     pending: undefined as string | undefined,
+    /** Text of the current step, held until a tool or `tool-calls` finish confirms it is not the final reply. */
+    pendingText: undefined as string | undefined,
     flushing: false,
     /** The quiet state box of the current delegation item, apart from the spoken one above. */
     note: { pending: undefined as string | undefined, last: undefined as string | undefined, sentAt: -Infinity },
@@ -146,14 +151,20 @@ export function makeDelegator(ctx: DelegationContext, output: DelegationOutput, 
   })
 
   const send = Effect.fn("Watch.delegateSend")(function* (itemID: string, request: ReturnType<typeof parse>) {
+    // Invalidate any previous request before awaiting so its events or reconcile cannot leak under the new item.
+    state.waiting = false
+    state.promptID = undefined
+    state.terminalPending = false
+    state.pending = undefined
+    state.pendingText = undefined
+    state.note = { pending: undefined, last: undefined, sentAt: -Infinity }
     const prompt = (sessionID: string) =>
       ctx.session.prompt({ sessionID: Session.ID.make(sessionID), text: request.text, delivery: request.delivery })
     const masterID = state.masterID ?? (yield* ensure())
     if (!state.subscribed) yield* subscribe()
     state.itemID = itemID
     state.waiting = true
-    state.pending = undefined
-    state.note = { pending: undefined, last: undefined, sentAt: -Infinity }
+    state.terminalPending = false
     // A Mestra deleted during the call gets one replacement, as on the iPhone.
     const admitted = yield* prompt(masterID).pipe(
       Effect.catch(() => ensure().pipe(Effect.flatMap((replacement) => prompt(replacement)))),
@@ -165,6 +176,10 @@ export function makeDelegator(ctx: DelegationContext, output: DelegationOutput, 
       request.delivery === "queue" ? "Pedido na fila da Sessão mestra." : "Pedido enviado à Sessão mestra.",
     )
     yield* note(admittedActivity(request.delivery))
+    if (state.terminalPending) {
+      state.terminalPending = false
+      yield* reconcile(itemID)
+    }
   })
 
   const ensure = () =>
@@ -190,15 +205,44 @@ export function makeDelegator(ctx: DelegationContext, output: DelegationOutput, 
       )
     })
 
+  const flushPendingText = (itemID: string): Effect.Effect<void> => {
+    const text = state.pendingText
+    state.pendingText = undefined
+    return text ? say(itemID, "Atualização: " + text.slice(0, limits.textChars)) : Effect.void
+  }
+
   const receive = Effect.fn("Watch.masterEvent")(function* (event: MasterEvent) {
     if (event.type === "session.tool.input.started") {
       tools.set(event.data.id, event.data.name)
+      if (state.waiting && state.itemID) yield* flushPendingText(state.itemID)
       return
     }
     if (!state.waiting || !state.itemID) return
     const itemID = state.itemID
-    if (event.type === "session.execution.succeeded") return yield* reconcile(itemID)
+    if (event.type === "session.text.ended") {
+      const text = event.data.text.trim()
+      if (text) state.pendingText = text
+      return
+    }
+    if (event.type === "session.step.ended") {
+      if (event.data.finish === "tool-calls") return yield* flushPendingText(itemID)
+      state.pendingText = undefined
+      return
+    }
+    if (event.type === "session.step.failed") {
+      state.pendingText = undefined
+    }
+    if (event.type === "session.execution.succeeded") {
+      state.pendingText = undefined
+      state.pending = undefined
+      if (!state.promptID) {
+        state.terminalPending = true
+        return
+      }
+      return yield* reconcile(itemID)
+    }
     if (event.type === "session.execution.failed" || event.type === "session.execution.interrupted") {
+      state.pendingText = undefined
       state.waiting = false
       return yield* say(
         itemID,
@@ -208,18 +252,20 @@ export function makeDelegator(ctx: DelegationContext, output: DelegationOutput, 
         true,
       )
     }
-    if (event.type === "form.created" || event.type === "permission.asked")
+    if (event.type === "form.created" || event.type === "permission.asked") {
+      state.pendingText = undefined
       return yield* say(itemID, "A mestra precisa da sua resposta. Abra a Sessão mestra para conferir.")
+    }
+    if (event.type === "session.tool.called") yield* flushPendingText(itemID)
     const line = yield* progress(event)
     if (!line) return
     // Tool activity and failures the Mestra recovers from are not news worth interrupting the conversation for:
     // shown, and GPT Live keeps them as quiet state. Only its own text is spoken.
-    if (line.activity === undefined) return yield* say(itemID, line.text)
     yield* output.master("running", line.text)
     yield* note(line.activity)
   })
 
-  /** The line shown for an event and, unless it is the Mestra's own text, its activity (`VoiceMasterProgress`). */
+  /** The line shown for an event and its quiet activity (`VoiceMasterProgress`). */
   const progress = Effect.fn("Watch.masterProgress")(function* (event: MasterEvent) {
     if (event.type === "session.tool.failed")
       return {
@@ -231,10 +277,6 @@ export function makeDelegator(ctx: DelegationContext, output: DelegationOutput, 
         text: "Uma etapa da mestra falhou. Aguardando o resultado da execução.",
         activity: "aguardando a execução seguir depois de uma etapa com erro",
       }
-    if (event.type === "session.text.ended")
-      return event.data.text.trim()
-        ? { text: "Atualização: " + event.data.text.slice(0, limits.textChars), activity: undefined }
-        : undefined
     const call =
       event.type === "session.tool.called"
         ? { name: tools.get(event.data.id), input: event.data.input }
@@ -272,6 +314,7 @@ export function makeDelegator(ctx: DelegationContext, output: DelegationOutput, 
     const promptID = state.promptID
     if (!masterID || !promptID || !state.waiting || state.itemID !== itemID) return
     const active = yield* ctx.session.active()
+    if (!state.waiting || state.itemID !== itemID || state.promptID !== promptID) return
     // `succeeded` can be published while the drain still holds the session; look again shortly.
     if (Object.hasOwn(active, masterID)) {
       if (attempt >= limits.settleAttempts) return
@@ -283,6 +326,7 @@ export function makeDelegator(ctx: DelegationContext, output: DelegationOutput, 
       return
     }
     const page = yield* ctx.message.list({ sessionID: Session.ID.make(masterID), limit: 50 })
+    if (!state.waiting || state.itemID !== itemID || state.promptID !== promptID) return
     const boundary = page.data.findIndex((message) => message.id === promptID)
     if (boundary < 0) {
       state.waiting = false

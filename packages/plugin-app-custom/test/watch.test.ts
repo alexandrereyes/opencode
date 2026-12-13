@@ -4,6 +4,7 @@ import { TestClock } from "effect/testing"
 import { mkdtemp, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
+import { SessionEvent } from "@opencode/schema/session-event"
 import { accessVariable, gatewayAddress, readAccess } from "../src/watch/index"
 import { it } from "../../core/test/lib/effect"
 import type { Push, Result } from "../src/live-activity/apns"
@@ -604,6 +605,7 @@ it.effect("delegations keep tool activity off speech and send only updates and r
     yield* settled
     expect(appends()).toEqual([])
     yield* PubSub.publish(server.bus, masterEvents.text("ses_master", "Uma sessão precisa da sua resposta."))
+    yield* PubSub.publish(server.bus, stepEnded("ses_master", "tool-calls"))
     yield* settled
     expect(appends()).toEqual([
       {
@@ -651,6 +653,34 @@ const delegate = (socket: { deliver: (event: object) => void } | undefined, id: 
   socket?.deliver({
     type: "delegation.created",
     item: { id, type: "delegation", target: "client", content: [{ type: "input_text", text }] },
+  })
+
+const stepFailed = (sessionID: string) =>
+  Schema.decodeUnknownSync(SessionEvent.Step.Failed)({
+    id: `evt_${crypto.randomUUID().replaceAll("-", "")}`,
+    created: T,
+    type: "session.step.failed",
+    durable: { aggregateID: sessionID, seq: 1, version: 1 },
+    data: {
+      sessionID,
+      assistantMessageID: "msg_step",
+      error: { type: "unknown", message: "step failed" },
+    },
+  })
+
+const stepEnded = (sessionID: string, finish: "stop" | "tool-calls" | "length") =>
+  Schema.decodeUnknownSync(SessionEvent.Step.Ended)({
+    id: `evt_${crypto.randomUUID().replaceAll("-", "")}`,
+    created: T,
+    type: "session.step.ended",
+    durable: { aggregateID: sessionID, seq: 1, version: 1 },
+    data: {
+      sessionID,
+      assistantMessageID: "msg_step",
+      finish,
+      cost: 0,
+      tokens: { input: 0, output: 0, reasoning: 0, cache: { read: 0, write: 0 } },
+    },
   })
 
 it.effect("the app builds the request from the transcripts; a delegation without text keeps what he said", () =>
@@ -777,6 +807,7 @@ it.effect("the Mestra's activity reaches GPT Live as quiet state: latest only, s
     yield* TestClock.adjust(delegationLimits.noteMs - 1_000)
     // A spoken line just before the interval ends holds the state a little longer.
     yield* PubSub.publish(server.bus, masterEvents.text("ses_master", "Achei três arquivos."))
+    yield* PubSub.publish(server.bus, stepEnded("ses_master", "tool-calls"))
     yield* settled
     expect(contextAppends(socket, "speakable")).toHaveLength(1)
     yield* TestClock.adjust(1_000)
@@ -810,7 +841,9 @@ it.effect("spoken narration waits for silence: progress keeps the latest, the re
     socket?.deliver({ type: "input_transcript.added", item: { id: "item_u", text: " E os testes" } })
     yield* settled
     yield* PubSub.publish(server.bus, masterEvents.text("ses_master", "Achei dois."))
+    yield* PubSub.publish(server.bus, stepEnded("ses_master", "tool-calls"))
     yield* PubSub.publish(server.bus, masterEvents.text("ses_master", "Achei três."))
+    yield* PubSub.publish(server.bus, stepEnded("ses_master", "tool-calls"))
     yield* settled
     yield* TestClock.adjust(voiceLimits.speakingMs - 1)
     yield* settled
@@ -838,6 +871,153 @@ it.effect("spoken narration waits for silence: progress keeps the latest, the re
   }).pipe(Effect.map(() => undefined)),
 )
 
+it.effect("final reply is spoken once even while reconcile waits, and stale progress is dropped on completion", () =>
+  Effect.gen(function* () {
+    const { sidebands, server, json } = yield* setup()
+    yield* json("POST", "/voice/calls", { sdp: offerSDP })
+    const socket = sidebands.opened[0]
+    const spokenLines = () => contextAppends(socket, "speakable").map((event) => event.content[0].text)
+
+    // 1) Final answer: text.ended + step.ended(stop) + succeeded while drain still holds the session.
+    delegate(socket, "item_f1", "O que mudou?")
+    yield* settled
+    const firstReply = "Já entrou no código principal, mas ainda não saiu em versão publicada."
+    server.messages.set("ses_master", [assistant("msg_r1", firstReply), assistant("msg_prompt1", "")])
+    server.active.add("ses_master")
+    yield* PubSub.publish(server.bus, masterEvents.text("ses_master", firstReply))
+    yield* PubSub.publish(server.bus, stepEnded("ses_master", "stop"))
+    yield* PubSub.publish(server.bus, masterEvents.succeeded("ses_master"))
+    yield* settled
+    expect(spokenLines()).toEqual([])
+    server.active.delete("ses_master")
+    yield* TestClock.adjust(delegationLimits.settleMs)
+    yield* settled
+    expect(spokenLines()).toEqual([firstReply])
+
+    // 2) Fallback without step.ended + stale intermediate progress waiting on user speech is dropped on succeeded.
+    delegate(socket, "item_f2", "E nos testes?")
+    yield* settled
+    socket?.deliver({ type: "input_transcript.added", item: { id: "item_u2", text: " espera" } })
+    yield* settled
+    yield* PubSub.publish(server.bus, masterEvents.text("ses_master", "Vou checar os testes."))
+    yield* PubSub.publish(server.bus, masterEvents.toolStarted("ses_master", "call_t2", "read"))
+    yield* settled
+    const secondReply = "Todos os testes passaram."
+    server.messages.set("ses_master", [
+      assistant("msg_r2", secondReply),
+      assistant("msg_prompt2", ""),
+      assistant("msg_r1", firstReply),
+      assistant("msg_prompt1", ""),
+    ])
+    server.active.add("ses_master")
+    yield* PubSub.publish(server.bus, masterEvents.text("ses_master", secondReply))
+    yield* PubSub.publish(server.bus, masterEvents.succeeded("ses_master"))
+    yield* settled
+    // Silence opens before reconcile settles: the stale intermediate update must not leak before the final answer.
+    yield* TestClock.adjust(voiceLimits.speakingMs)
+    yield* settled
+    expect(spokenLines()).toEqual([firstReply])
+    server.active.delete("ses_master")
+    yield* TestClock.adjust(delegationLimits.settleMs)
+    yield* settled
+    // 3) Text from a failed step is dropped and never leaks when a later step calls a tool.
+    yield* TestClock.adjust(delegationLimits.narrationMs)
+    delegate(socket, "item_f3", "E o terceiro?")
+    yield* settled
+    yield* PubSub.publish(server.bus, masterEvents.text("ses_master", "Texto do passo que falhou."))
+    yield* PubSub.publish(server.bus, stepFailed("ses_master"))
+    yield* PubSub.publish(server.bus, masterEvents.toolStarted("ses_master", "call_t3", "read"))
+    yield* PubSub.publish(server.bus, masterEvents.toolCalled("ses_master", "call_t3", {}))
+    yield* settled
+    expect(spokenLines()).toEqual([firstReply, secondReply])
+  }).pipe(Effect.map(() => undefined)),
+)
+
+it.effect("a previous succeeded during a new prompt never delivers the old reply under the new item", () =>
+  Effect.gen(function* () {
+    const { sidebands, server, json } = yield* setup()
+    yield* json("POST", "/voice/calls", { sdp: offerSDP })
+    const socket = sidebands.opened[0]
+    const spokenFor = (item: string) =>
+      contextAppends(socket, "speakable")
+        .filter((event) => event.delegation_item_id === item)
+        .map((event) => event.content[0].text)
+
+    // 1) First delegation is admitted, and its reply is in the transcript, but its succeeded has not fired yet.
+    delegate(socket, "item_p1", "Primeira pergunta")
+    yield* settled
+    const oldReply = "Resposta antiga da primeira pergunta."
+    server.messages.set("ses_master", [assistant("msg_r1", oldReply), assistant("msg_prompt1", "")])
+
+    // 2) Second delegation starts while prompt() is in flight; old succeeded arrives meanwhile.
+    const promptEntered = yield* Deferred.make<void>()
+    const promptGate = yield* Deferred.make<void>()
+    const originalPrompt = server.ctx.session.prompt
+    const interceptPrompt = (prompt: typeof originalPrompt) => {
+      Object.assign(server.ctx.session, { prompt })
+    }
+    interceptPrompt((input) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(promptEntered, undefined)
+        yield* Deferred.await(promptGate)
+        const admitted = yield* originalPrompt(input)
+        server.messages.set("ses_master", [
+          assistant("msg_prompt2", ""),
+          assistant("msg_r1", oldReply),
+          assistant("msg_prompt1", ""),
+        ])
+        return admitted
+      }),
+    )
+
+    delegate(socket, "item_p2", "Segunda pergunta")
+    yield* Deferred.await(promptEntered)
+    yield* PubSub.publish(server.bus, masterEvents.succeeded("ses_master"))
+    yield* settled
+    expect(spokenFor("item_p2")).toEqual([])
+    yield* Deferred.succeed(promptGate, undefined)
+    yield* settled
+    expect(spokenFor("item_p2")).toEqual([])
+
+    // Once the second delegation actually finishes, its own answer is spoken under item_p2.
+    server.messages.set("ses_master", [
+      assistant("msg_r2", "Resposta nova."),
+      assistant("msg_prompt2", ""),
+      assistant("msg_r1", oldReply),
+      assistant("msg_prompt1", ""),
+    ])
+    yield* PubSub.publish(server.bus, masterEvents.succeeded("ses_master"))
+    yield* settled
+    expect(spokenFor("item_p2")).toEqual(["Resposta nova."])
+
+    // 3) A fast succeeded for the new delegation arriving before prompt() resolves still reconciles once admitted.
+    const fastEntered = yield* Deferred.make<void>()
+    const fastGate = yield* Deferred.make<void>()
+    interceptPrompt((input) =>
+      Effect.gen(function* () {
+        yield* Deferred.succeed(fastEntered, undefined)
+        yield* Deferred.await(fastGate)
+        const admitted = yield* originalPrompt(input)
+        server.messages.set("ses_master", [
+          assistant("msg_r3", "Resposta rápida."),
+          assistant("msg_prompt3", ""),
+          assistant("msg_r2", "Resposta nova."),
+          assistant("msg_prompt2", ""),
+        ])
+        return admitted
+      }),
+    )
+    delegate(socket, "item_p3", "Terceira pergunta")
+    yield* Deferred.await(fastEntered)
+    yield* PubSub.publish(server.bus, masterEvents.succeeded("ses_master"))
+    yield* settled
+    expect(spokenFor("item_p3")).toEqual([])
+    yield* Deferred.succeed(fastGate, undefined)
+    yield* settled
+    expect(spokenFor("item_p3")).toEqual(["Resposta rápida."])
+  }).pipe(Effect.map(() => undefined)),
+)
+
 it.effect("an upstream error is logged with its fields, nested or top level, sanitized and correlated", () => {
   const logs = logCollector()
   return Effect.gen(function* () {
@@ -862,6 +1042,7 @@ it.effect("an upstream error is logged with its fields, nested or top level, san
     delegate(socket, "item_d1", "Quais sessões estão rodando?")
     yield* settled
     yield* PubSub.publish(server.bus, masterEvents.text("ses_master", "Duas sessões estão rodando."))
+    yield* PubSub.publish(server.bus, stepEnded("ses_master", "tool-calls"))
     yield* settled
     yield* TestClock.adjust(1_500)
     // The same fields at the top level; the event's own `type` is not the error type, nor its `event_id` ours.
