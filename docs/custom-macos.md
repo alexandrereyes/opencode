@@ -42,10 +42,8 @@ the Bun that runs preparation, the upstream build scripts refuse an older one, a
 stops before building when `bun --version` does not satisfy it. The first `bun` on the server's
 `PATH` is the runtime's private `<runtime>/bin/bun`, so agent-run updates use that one. Preparation
 uses `git archive HEAD`, installs frozen dependencies in the snapshot, typechecks
-CLI/TUI and plugin-app-custom, builds the plugin and compiles the CLI. The web UI is chosen by
-the operator (see "Web app"): `OPENCODE_WEB_DIR=<absolute path of a Rune Web bundle>` embeds
-upstream's web app unchanged, `OPENCODE_CUSTOM_WEB=none` builds a release without it, and with
-neither set preparation stops before building. CLI `--version` and `--help`
+CLI/TUI and plugin-app-custom, builds the plugin and compiles the CLI. The release has no
+web UI unless `OPENCODE_WEB_DIR` names a prebuilt Rune Web bundle to embed (see "Web app"). CLI `--version` and `--help`
 are checked with isolated XDG directories. Before publication, `custom-parser-smoke.ts` checks
 the compiled binary's rejection of an inherited `--server` on unsupported commands, version
 actions triggered by `--version=false` / `--no-version`, `--` operand handling, and help actions.
@@ -632,11 +630,10 @@ It bundles the real plugin, seals/verifies the four-file release, asserts the re
 Safari MCP command, starts only a temporary server with a fresh database and random port, checks matching CLI/server versions,
 plugin RPC save/list and invalid-input rejection and the web UI, then stops its own process.
 
-The web UI is checked as the release chose it ("Web app" below), so run the smoke with the same
-`OPENCODE_WEB_DIR` or `OPENCODE_CUSTOM_WEB=none` the binary was built with; with neither it stops, as
-`custom:prepare` does. A binary with an embedded bundle must serve the page and the files Rune Web starts
-from; a binary without the web UI must answer 404 for the page. Either binary fails the smoke under the
-other choice, which is how a release built with the wrong one is caught.
+The web UI is checked as the release was built ("Web app" below): with no variable the smoke expects a
+release without the web UI, which must answer 404 for the page; with the `OPENCODE_WEB_DIR` the binary was
+built with, it must serve the page and the files Rune Web starts from. Either binary fails the smoke under
+the other setting, which is how a release built differently from what was meant is caught.
 The measured macOS arm64 fixture was **184,056,606 bytes (175.53 MiB)**, including the
 201.64 KB plugin. Builds from a dirty development checkout are fixture evidence only;
 production preparation always archives the committed SHA.
@@ -726,25 +723,23 @@ release config generator as production, but is not a production release.
 
 ## Web app
 
-The custom clients are the native iOS and Mac apps of the MyAgents repository (`~/Dev/MyAgents`). A release that
-embeds upstream's web app, unchanged, shows the standard OpenCode web UI against the custom backend in the browser at
-`http://127.0.0.1:4096` and `https://mac.alexandrem.com.br`. It is kept for occasional browser access and has none of
-the custom client features (archive, snippets, chat quotes, Sessão mestra, LLM proxy panels, custom themes and so on);
-those live in the native apps.
+The custom clients are the native iOS and Mac apps of the MyAgents repository (`~/Dev/MyAgents`).
 
-Since upstream 2.6 that web app is Rune Web: upstream deleted `packages/app` and the server now serves a WebAssembly
-and WebGPU bundle compiled from `packages/desktop` with a Rust toolchain (`cd packages/desktop && pwsh
-scripts/web.ps1 -NoServe` writes `target/web`; it needs the `wasm32-unknown-unknown` target and `wasm-bindgen-cli`).
-`custom:prepare` does not build it. The operator chooses for each preparation:
+**The production release has no web UI.** Alexandre decided this on 2026-12-18, with the 2.6.3 integration, because
+he does not use the web: the native apps, the API and the TUI do not depend on it. A browser at
+`http://127.0.0.1:4096` or `https://mac.alexandrem.com.br` gets `404` for the page, and the API behind the same
+addresses is unchanged.
 
-- `OPENCODE_WEB_DIR=<absolute path>`: embed that prebuilt bundle. The path must stay readable while the release
-  builds; the bundle is not rebuilt or checked against the release commit.
-- `OPENCODE_CUSTOM_WEB=none`: a release without the web UI. The API, the native apps and the TUI are unaffected; a
-  browser at 4096 gets `404` for the page.
+The decision came up because upstream 2.6 replaced its web app: `packages/app` is gone, and the server now serves
+Rune Web, a WebAssembly and WebGPU bundle compiled from `packages/desktop` with a Rust toolchain that a release
+preparation does not run. That bundle was never built or tested here.
 
-With neither set, preparation stops before building, so a release never loses the web UI unnoticed. Open decision
-(2026-12-18, with the 2.6.3 integration): which of the two production uses, and, for the first, where the bundle is
-built.
+Embedding upstream's web app stays possible as an explicit option, for whoever builds a bundle first:
+`OPENCODE_WEB_DIR=<absolute path>` on the preparation embeds that prebuilt bundle, unchanged. The path must stay
+readable while the release builds; the bundle is not rebuilt or checked against the release commit. Such a release
+would show the standard OpenCode web UI against the custom backend, with none of the custom client features
+(archive, snippets, chat quotes, Sessão mestra, LLM proxy panels, custom themes and so on), which live in the native
+apps.
 
 The custom web app (`packages/app-custom`, `packages/ui-custom`, `packages/session-ui-custom`) was
 removed on 2026-10-29. It remains in Git history at the tag `web-custom-final`, which the native apps'

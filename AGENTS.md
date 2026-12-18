@@ -21,7 +21,7 @@
 - Before integrating an upstream revision into `custom`, read it and reconcile every open (`active` or `reconcile`) entry against the revision being integrated; update the register in the same integration. Resolve an entry only when its outcome is applied and no upstream follow-up remains.
 - When applying an upstream PR or commit early, or adapting or porting an upstream change, add its entry in the same change, following the template in that file. The register was started without a retroactive audit; add older cases when they are identified.
 - A conflict-free merge or commit ancestry is not evidence that the local code matches the final upstream change. Compare behavior, APIs, schema, migrations, and tests, then decide explicitly. Remove only an override made redundant in the same path or service.
-- There is no custom web UI to port upstream UI changes into: the web app a custom release can embed is upstream's (the Rune Web bundle built from `packages/desktop` since upstream 2.6), updated by each upstream integration.
+- There is no custom web UI to port upstream UI changes into, and the production release serves no web UI (see "Web UI"); upstream's own web app is updated by each upstream integration.
 
 ## Backend Customizations
 
@@ -38,8 +38,8 @@ Follow this order while preserving existing behavior, data, and runtime guarante
 
 ## Web UI
 
-- The custom server serves upstream's web app unchanged when the release embeds it. Since upstream 2.6 that app is the Rune Web bundle built from `packages/desktop`; `packages/app`, `packages/session-ui`, `packages/gui-plugins`, and `packages/stories` no longer exist upstream. Keep the upstream-owned `packages/ui` and `packages/desktop` trees identical to the upstream revision integrated as the branch's current baseline; never make custom edits there.
-- A release build names its web UI explicitly (`docs/custom-macos.md`, "Web app"): a prebuilt Rune Web bundle or none. Which one production uses is the owner's decision.
+- The production release has no web UI: Alexandre decided so on 2026-12-18 because he does not use the web, and the native apps, the API and the TUI do not depend on it (`docs/custom-macos.md`, "Web app"). Upstream's web app since 2.6 is the Rune Web bundle built from `packages/desktop`, which was never built or tested here; a release embeds it, unchanged, only when a prebuilt bundle is named explicitly.
+- `packages/app`, `packages/session-ui`, `packages/gui-plugins`, and `packages/stories` no longer exist upstream. Keep the upstream-owned `packages/ui` and `packages/desktop` trees identical to the upstream revision integrated as the branch's current baseline; never make custom edits there.
 - Custom client features live in the native iOS and Mac apps of the MyAgents repository (`~/Dev/MyAgents`), backed by `packages/plugin-app-custom`. Do not add a custom web UI package or bring the apps back into this repository.
 - The former custom web app (`packages/app-custom`, `packages/ui-custom`, `packages/session-ui-custom`) remains in Git history at the tag `web-custom-final`; native app documentation that cites those paths refers to that tag.
 

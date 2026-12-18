@@ -1387,13 +1387,13 @@ async function proxyFixture(config: Record<string, unknown> = { password: "pw" }
   }
 }
 
-test("a release build names its web UI: a prebuilt bundle or none, never an assumed default", () => {
+test("a release has no web UI unless a prebuilt bundle is named", () => {
+  expect(webUi({})).toEqual({ flags: ["--skip-web-ui"], description: "no web UI" })
+  expect(webUi({ OPENCODE_WEB_DIR: "  " }).flags).toEqual(["--skip-web-ui"])
   expect(webUi({ OPENCODE_WEB_DIR: "/bundles/web" })).toEqual({
     flags: [],
     description: "embedded Rune Web bundle /bundles/web",
   })
-  expect(webUi({ OPENCODE_CUSTOM_WEB: "none" }).flags).toEqual(["--skip-web-ui"])
-  expect(() => webUi({})).toThrow("Choose the release's web UI")
   expect(() => webUi({ OPENCODE_WEB_DIR: "target/web" })).toThrow("absolute path")
 })
 

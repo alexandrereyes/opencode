@@ -1,8 +1,8 @@
 // Explicit integration check: only a fresh temporary database and an ephemeral
 // loopback port. Runs `serve --service` like the launchd job, registering only in
 // its temporary state directory; never discovers or controls an installed service.
-// The web UI is checked as the release chose it: run with the OPENCODE_WEB_DIR or
-// OPENCODE_CUSTOM_WEB=none the binary was built with, as for custom:prepare.
+// The web UI is checked as the release was built, as for custom:prepare: none by default, or the
+// OPENCODE_WEB_DIR bundle the binary embeds.
 import { mkdir, mkdtemp, readlink, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
