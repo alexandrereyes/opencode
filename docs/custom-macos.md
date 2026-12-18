@@ -833,6 +833,28 @@ This is an internal Codex endpoint, not a stable public API. `open`, `click`, an
 `find` are not exposed here: retaining account-scoped references across proxy calls
 would need a separate integration. No proxy-side account-affinity or retry policy is changed.
 
+## Audio and video through the subscription
+
+With `OPENCODE_LLM_PROXY_URL` set, the custom plugin offers `video_view`, which lets a session's model watch a
+video file through the subscription's Video Understanding connector. The plugin's `docs/video.md` has the decisions,
+what leaves the machine (the video is uploaded to the account's storage at OpenAI and stays seven days) and how to
+verify it with real models.
+
+Whether a model hears is configuration: its entry lists `audio` among `capabilities.input`. Such a model receives
+audio attachments as audio and the audio of a video; without it, an audio attachment is replaced by a note that
+the model cannot take audio, and `video_view` returns frames only.
+
+```json
+"capabilities": { "tools": true, "input": ["text", "image", "pdf", "audio"], "output": ["text"] }
+```
+
+Declare it only for models measured to accept audio through the proxy (GPT-6.3 Astra on 18/12/2026). A model that
+lists `audio` and is refused by its backend fails every request that carries an audio attachment.
+
+The proxy keeps the uploads, the connector calls and the conversation of one session on the same account from the
+version that documents it as "conta fixa por sessão". With an older proxy the three usually land on the same
+account, but nothing guarantees it; when they do not, the connector refuses the file and the tool reports it.
+
 ## Native app themes
 
 The iOS and Mac themes are generated, in the MyAgents repository, from the theme JSON files in `script/theme/themes`,
