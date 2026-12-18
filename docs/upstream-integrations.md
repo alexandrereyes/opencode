@@ -537,10 +537,11 @@ transport, async tools in `packages/ai`).
   under `packages/cli-rs` and runs `rustfmt`.
 - Web UI: upstream replaced `packages/app` with Rune Web, a WebAssembly and WebGPU bundle compiled from
   `packages/desktop` with a Rust toolchain, and the CLI build embeds that bundle or needs `--skip-web-ui`.
-  `custom:prepare` no longer typechecks `packages/app` and does not build the bundle: the operator names the release's
-  web UI, and preparation stops before building when neither is set (`docs/custom-macos.md`, "Web app"). The sandbox
-  and the source server serve a bundle only when one was already built. Which web UI production uses is an open
-  decision of the owner; the root `AGENTS.md` "Web UI" section states the facts and that decision.
+  `custom:prepare` no longer typechecks `packages/app` and does not build the bundle. Decided by Alexandre on
+  2026-12-18: the production release has no web UI, because he does not use the web and the native apps, the API and
+  the TUI do not depend on it; embedding a prebuilt bundle stays an explicit option (`docs/custom-macos.md`, "Web
+  app"). The Rune Web bundle was never built or tested here. The sandbox and the source server serve a bundle only
+  when one was already built.
 - Server authentication (no upstream-owned file changed; the custom 4096 proxy follows the server): upstream no longer
   expires session tokens (valid until the password changes), no longer signs anyone in by cookie, and opens a machine
   file read to a signed ticket. The proxy accepts a session token whatever its timestamp and ignores cookies; it does
@@ -594,13 +595,15 @@ transport, async tools in `packages/ai`).
   200 on a free loopback port, its own database and configuration; no credentials answers 401 and `/` answers 404.
 - `custom-smoke.ts`, on 2026-12-18 at `af16fe5566`. It still looked for the former web app's `/_assets/` in the
   page and so failed on every 2.6 binary; it now checks the web UI as the release chose it (`docs/custom-macos.md`,
-  "Isolated source development"). With a binary built `--skip-web-ui` and `OPENCODE_CUSTOM_WEB=none` every step
+  "Isolated source development"). With a binary built `--skip-web-ui`, declared then with a variable that the later
+  default made unnecessary, every step
   passes: the parser smoke, the macOS bundle signed with the smoke's own temporary keychain, the bundled plugin (484
   modules, 0.71 MB), sealing and publication, `serve --service` on a free port with its own state, matching CLI and
   server versions, the managed-service registration, the plugin RPC save, list and invalid-input rejection, 404 for
   the page, and the release's file list. With a binary that embeds a stand-in bundle (upstream's page and empty
   start files, not a Rune Web build) and `OPENCODE_WEB_DIR`, it passes with the page and the start files served.
-  Each binary fails under the other choice, and the smoke stops when neither is set.
+  Each binary fails under the other choice. The smoke then stopped when neither was set; since the decision above it
+  expects a release without the web UI.
 - The custom plugin's tests no longer read the developer's global directories: a server started on a database file
   imported the legacy `auth.json` of the data directory, and with an `opencode` key there it reached for
   `opencode.ai/console` and failed (`server-voice`, `server-snippets` and `server-worktrees` from a shell with the

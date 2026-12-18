@@ -27,7 +27,7 @@ Transformar o pedido em uma feature do fork pessoal, validar e publicar seguindo
 | Operação da instalação | `bun run custom:{prepare,update,activate,status,rollback,prune}` no checkout de atualização |
 | Backend de produção | `http://127.0.0.1:4178`, job `local.opencode.custom-manual` |
 | Apps principais | iOS e Mac nativos do repositório MyAgents (`~/Dev/MyAgents`, `github.com/alexandrereyes/MyAgents`), em `http://opencode2-mac.alexandrem.com.br` |
-| Web (só para emergência) | `http://127.0.0.1:4096` e `https://mac.alexandrem.com.br`: proxy autenticado para 4178 (job `com.alexandrem.opencode2-ui`), que serve o app web **padrão do upstream** (Rune Web, desde o upstream 2.6) quando o release o embute |
+| Proxy autenticado (sem web) | `http://127.0.0.1:4096` e `https://mac.alexandrem.com.br`: proxy para 4178 (job `com.alexandrem.opencode2-ui`), que serve só a API: desde 18/12/2026 o release de produção sai **sem web**, por decisão do Alexandre, que não usa a web (veja "Web app" em `docs/custom-macos.md`) |
 | TUI | `opencode2`, launcher estável que usa o release `current` com `--server http://127.0.0.1:4178` |
 | Dev efêmero, sob demanda | `http://127.0.0.1:4177` — nunca serviço permanente |
 | Documentação operacional | `docs/custom-macos.md` e a skill `update-custom-app` |
@@ -40,7 +40,7 @@ Esses caminhos são pontos de partida, não garantias de estado. Confira Git, ma
 2. Leia `AGENTS.md` da raiz e dos pacotes envolvidos. Os apps iOS e Mac ficam no repositório MyAgents (`~/Dev/MyAgents`): mudanças neles são feitas lá, seguindo o `AGENTS.md` e o `README.md` de lá. Para código Effect, `effect`; para execução/debug do servidor, `opencode-dev`.
 3. Inspecione `git status` e `git remote -v` no checkout existente. Preserve alterações e arquivos não rastreados de outras tarefas.
 4. Leia a versão atual de `docs/custom-macos.md` no fork. Confirme os comandos `custom:*` por código (`packages/cli/script/custom-release.ts`) e documentação antes de executá-los.
-5. Diferencie **apps iOS/Mac**, app web, desktop e TUI. Não há mais app web custom: o web que um release pode embutir é o do upstream (Rune Web, compilado de `packages/desktop` desde o upstream 2.6), sem alterações, e features de interface custom vão para os apps nativos. Para menções de apps Mac, consulte o MCP realmente configurado, seus métodos e retornos atuais; não presuma o antigo `codex-computer-use` ou formato de `list_apps`.
+5. Diferencie **apps iOS/Mac**, app web, desktop e TUI. Não há mais app web custom, e o release de produção sai sem web; o web do upstream (Rune Web, compilado de `packages/desktop` desde o upstream 2.6) nunca foi construído nem testado aqui. Features de interface custom vão para os apps nativos. Para menções de apps Mac, consulte o MCP realmente configurado, seus métodos e retornos atuais; não presuma o antigo `codex-computer-use` ou formato de `list_apps`.
 6. Se o trabalho integrar uma revisão upstream em `custom`, aplicar um PR/commit upstream antes da baseline integrada ou adaptar/portar uma mudança upstream, leia `docs/upstream-overrides.md` na base usada antes de alterar código. Ele diz o que `custom` já carrega de upstream e quando reconciliar.
 
 ## 2. Criar a feature
@@ -122,7 +122,7 @@ Antes de integrar uma revisão upstream, reconcilie cada entrada aberta (`active
 
 - Merge sem conflito ou ancestralidade não provam equivalência. O Git pode manter a cópia local e a versão upstream lado a lado; cherry-pick, patch e squash geram SHAs diferentes; o PR pode ter mudado depois da revisão registrada. Compare a mudança upstream final com o código local em comportamento, API, schema/migrations e testes.
 - Decida explicitamente: remover o override que ficou redundante no mesmo caminho/serviço em que upstream agora fornece a mudança, manter só a adaptação mínima documentada, reescrever ou descartar quando upstream fechou ou divergiu.
-- Na UI web não há porte a reconciliar: integrar upstream atualiza o web do upstream (`packages/desktop` e `packages/ui`), e é esse web que um release pode embutir.
+- Na UI web não há porte a reconciliar: integrar upstream atualiza o web do upstream (`packages/desktop` e `packages/ui`), que o release de produção não embute.
 - Marque a entrada como `resolved` e mova-a para as resolvidas, com o resultado, somente quando a decisão estiver aplicada e não restar acompanhamento upstream. Adaptação que ainda depende de upstream continua `active` ou `reconcile`, com os campos atualizados; isso não bloqueia a integração nem updates.
 
 ## 6. Entrega e instalação
@@ -131,7 +131,7 @@ Antes de integrar uma revisão upstream, reconcilie cada entrada aberta (`active
 
 - A instalação é manual e sempre a partir de `custom`: `cd ~/Dev/opencode2 && git pull --ff-only origin custom && bun run custom:update`. Siga a skill `update-custom-app`, inclusive a checagem de `docs/upstream-overrides.md` e a execução em `tmux` quando o agente fizer a atualização.
 - Não há sync automático nem updater periódico; nada consulta o Git ou agenda instalações (`docs/custom-macos.md`).
-- `custom:update` prepara um release imutável (backend, plugin e TUI do mesmo commit; o web é escolhido a cada preparação, veja "Web app" em `docs/custom-macos.md`) e o ativa, com interrupção breve do serviço que hospeda a conversa. Só execute quando Alexandre pedir explicitamente; caso contrário, entregue o comando.
+- `custom:update` prepara um release imutável (backend, plugin e TUI do mesmo commit, sem web; veja "Web app" em `docs/custom-macos.md`) e o ativa, com interrupção breve do serviço que hospeda a conversa. Só execute quando Alexandre pedir explicitamente; caso contrário, entregue o comando.
 - A preparação (`custom:prepare`) é segura durante o uso. A ativação reinicia `local.opencode.custom-manual` preservando banco, config e senha; não mate processos nem reinicie o serviço por fora dos comandos `custom:*`.
 - Confirme com `bun run custom:status`: `current` e `prepared` iguais ao commit esperado, `running` = `0.0.0-custom.<sha>` e `health: ready`. TUIs abertas continuam na versão antiga até serem reabertas com `opencode2`.
 - Falha de ativação não faz downgrade automático; siga `docs/custom-macos.md` para correção ou `custom:rollback --database-compatible`.

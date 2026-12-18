@@ -7,9 +7,8 @@ description: Use when the user asks to update, deploy, activate, check, roll bac
 
 Use this skill for the installed macOS custom OpenCode instance built from the
 `custom` branch of `~/Dev/opencode2`. Backend, custom plugin, and TUI must always
-come from the same immutable release commit. The web UI is upstream's Rune Web
-bundle since upstream 2.6, which the release does not build: every preparation
-names it (see "Web UI" below).
+come from the same immutable release commit. The release has no web UI (see
+"Web UI" below).
 
 ## Routine Update
 
@@ -30,11 +29,11 @@ that operational action. When the user only asks how to update, return the comma
 
 ### Web UI
 
-`custom:prepare` and `custom:update` stop before building unless the environment
-names the release's web UI: a prebuilt Rune Web bundle or none. The two settings
-and what each one gives up are in `docs/custom-macos.md`, "Web app". Which one
-production uses is the owner's decision: ask before choosing, and do not pick one
-to get past the error.
+The production release has no web UI, so the routine command needs no extra
+setting. Alexandre decided this on 2026-12-18 because he does not use the web; the
+native apps, the API and the TUI do not depend on it. Embedding upstream's web app
+is an explicit option that was never built or tested here
+(`docs/custom-macos.md`, "Web app"): use it only when the user asks for the web.
 
 ### Installation notes
 
