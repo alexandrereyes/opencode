@@ -1,20 +1,5 @@
 import { describe, expect } from "bun:test"
-import {
-  AI,
-  AIError,
-  AuthenticationError,
-  HttpContext,
-  InvalidRequestError,
-  LanguageModel,
-  StreamEvent,
-  ProviderInternalError,
-  QuotaExceededError,
-  RateLimitError,
-  TransportError,
-} from "@opencode/ai/effect"
-import { RequestExecutor } from "@opencode/ai/route"
-import { OpenAIChat } from "@opencode/ai/protocols"
-import { AI, AIError, HttpContext } from "@opencode/ai/effect"
+import { AI, AIError, HttpContext, StreamEvent } from "@opencode/ai/effect"
 import { AIHttpClient } from "@opencode/core/effect/app-node-platform"
 import { ChatCompletions } from "@opencode/ai/apis"
 import { assemblyai } from "@opencode/ai/providers/assemblyai"
@@ -140,7 +125,7 @@ retryIt.effect("does not retry a streamed call", () =>
     yield* llm.push(
       TestLLM.failAfter(
         new AIError({
-          reason: new TransportError({
+          reason: new AIError.Network({
             message: "connect ECONNREFUSED",
             transport: "http",
             operation: "request",

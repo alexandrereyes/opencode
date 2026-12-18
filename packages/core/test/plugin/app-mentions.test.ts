@@ -59,6 +59,7 @@ const mcp = (options?: {
           server: Mcp.ServerName.make(input.server),
           tool: input.name,
           isError: options?.error ?? false,
+          blocks: [],
           content: [
             {
               type: "text",
@@ -206,6 +207,7 @@ describe("app mentions plugin integration", () => {
               server: Mcp.ServerName.make(input.server),
               tool: input.name,
               isError: false,
+              blocks: [],
               content: [{ type: "text" as const, text: "Notes — com.apple.Notes [running]" }],
             }),
           ),
@@ -279,6 +281,7 @@ describe("app mentions plugin integration", () => {
                 tool: input.name,
                 isError: false,
                 structured: { count: 2 },
+                blocks: [],
                 content: [],
               }),
           }),

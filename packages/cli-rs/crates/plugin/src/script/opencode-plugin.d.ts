@@ -2603,6 +2603,7 @@ declare module "opencode:plugin" {
     callback_port?: number
     redirect_uri?: string
     auth_server_metadata_url?: string
+    authorization_params?: Record<string, string>
   }
 
   /** MCP protocol negotiation. "auto" (default) probes for the 2026-07-28 revision and falls back to legacy when the server does not support it. "legacy" opens with the initialize handshake and speaks protocol revisions up to 2025-11-25. "2026-07-28" requires that revision and fails otherwise. */
@@ -4382,6 +4383,7 @@ declare module "opencode:plugin" {
     id: SkillID
     name: SkillName
     description?: string
+    slash?: boolean
     autoinvoke?: boolean
     path: AbsolutePath
     content: string

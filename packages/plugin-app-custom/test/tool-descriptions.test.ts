@@ -22,12 +22,12 @@ const tools = {
   grep: echo("grep", GrepTool.Input),
   // Code Mode's own tool, whose input the core builds; its runtime is not under test here.
   execute: {
-    ...CodeModeTool.create(
-      { tools: new Map() },
-      CodeModeTool.plain,
-      () => Effect.die("unused"),
-      Effect.runSync(Permission.Service.pipe(Effect.provide(Layer.mock(Permission.Service, {})))),
-    ),
+    ...CodeModeTool.create({
+      inventory: { tools: new Map() },
+      mode: CodeModeTool.plain,
+      executeTool: () => Effect.die("unused"),
+      permission: Effect.runSync(Permission.Service.pipe(Effect.provide(Layer.mock(Permission.Service, {})))),
+    }),
     output: undefined,
     execute: echo("execute", Schema.Struct({ code: Schema.String })).execute,
   },

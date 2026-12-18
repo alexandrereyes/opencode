@@ -152,6 +152,7 @@ it.live("streams speech audio with its format's media type", () =>
         Generate.Service,
         Generate.Service.of({
           text: () => Effect.die("unused"),
+          textStream: () => Stream.die("unused"),
           image: () => Effect.die("unused"),
           decisions: () => Effect.die("unused"),
           transcription: () => Effect.die("unused"),

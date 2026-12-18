@@ -7842,6 +7842,8 @@ pub struct ExperimentalMcpAddInputConfigRemoteOauthObject {
     pub redirect_uri: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_server_metadata_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authorization_params: Option<IndexMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -8613,6 +8615,8 @@ pub struct SkillInfo {
     pub name: SkillName,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slash: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autoinvoke: Option<bool>,
     pub path: AbsolutePath,

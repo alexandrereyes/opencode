@@ -333,14 +333,13 @@ export type SessionsContext = {
     | "prompt"
     | "interrupt"
     | "wait"
-    | "form"
     | "view"
     | "update"
     | "move"
     | "switchModel"
     | "switchAgent"
     | "family"
-  >
+  > & { form: Pick<Plugin.Context["session"]["form"], "reply"> }
   request: Plugin.Context["request"]
   job: Pick<Plugin.Context["job"], "background">
   message: Pick<Plugin.Context["message"], "list">
