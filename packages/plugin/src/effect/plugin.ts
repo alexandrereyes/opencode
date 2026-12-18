@@ -40,8 +40,11 @@ export interface Context {
   readonly event: EventDomain
   readonly experimental: {
     readonly terminal: Pick<ExperimentalApi<unknown>["persistentPty"], "read">
-    /** Stateless generation with a model and a prompt: no session, history or tools. Video jobs are server-only for now. */
-    readonly generate: Omit<ExperimentalGenerateApi<unknown>, "video"> & {
+    /**
+     * Stateless generation with a model and a prompt: no session, history or tools. Video jobs and streamed speech are
+     * server-only for now.
+     */
+    readonly generate: Omit<ExperimentalGenerateApi<unknown>, "video" | "speech"> & {
       /** `text` as the deltas arrive, in process (no HTTP route); a failed call is not retried. */
       readonly textStream: (input: {
         readonly prompt: string

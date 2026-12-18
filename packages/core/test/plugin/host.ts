@@ -77,6 +77,7 @@ export function host(overrides: Overrides = {}): Plugin.Context {
         textStream: () => Stream.die("unused experimental.generate.textStream"),
         image: () => Effect.die("unused experimental.generate.image"),
         decisions: () => Effect.die("unused experimental.generate.decisions"),
+        transcription: () => Effect.die("unused experimental.generate.transcription"),
       },
       artifact: {
         transform: () => Effect.die("unused experimental.artifact.transform"),
@@ -217,10 +218,16 @@ export function host(overrides: Overrides = {}): Plugin.Context {
       context: overrides.session?.context ?? (() => Effect.die("unused session.context")),
       active: overrides.session?.active ?? (() => Effect.die("unused session.active")),
       view: overrides.session?.view ?? (() => Effect.die("unused session.view")),
-      form: overrides.session?.form ?? { reply: () => Effect.die("unused session.form.reply") },
       familyBoundaries: overrides.session?.familyBoundaries ?? (() => Effect.die("unused session.familyBoundaries")),
       family: overrides.session?.family ?? (() => Effect.die("unused session.family")),
       scan: overrides.session?.scan ?? (() => Effect.die("unused session.scan")),
+      form: overrides.session?.form ?? {
+        list: () => Effect.die("unused session.form.list"),
+        create: () => Effect.die("unused session.form.create"),
+        get: () => Effect.die("unused session.form.get"),
+        reply: () => Effect.die("unused session.form.reply"),
+        cancel: () => Effect.die("unused session.form.cancel"),
+      },
       instructions: overrides.session?.instructions ?? {
         entry: {
           list: () => Effect.die("unused session.instructions.entry.list"),
