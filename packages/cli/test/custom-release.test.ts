@@ -35,6 +35,7 @@ import {
   systemd,
   unit,
   unitName,
+  verifyWebUi,
   webUi,
 } from "../script/custom-release"
 
@@ -1394,6 +1395,38 @@ test("a release build names its web UI: a prebuilt bundle or none, never an assu
   expect(webUi({ OPENCODE_CUSTOM_WEB: "none" }).flags).toEqual(["--skip-web-ui"])
   expect(() => webUi({})).toThrow("Choose the release's web UI")
   expect(() => webUi({ OPENCODE_WEB_DIR: "target/web" })).toThrow("absolute path")
+})
+
+test("the smoke accepts the web UI the release chose, and refuses a server that answers for the other choice", async () => {
+  const pages = (files: Record<string, string>) =>
+    Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request) {
+        if (request.headers.get("authorization") !== "Basic fixture") return new Response(null, { status: 401 })
+        const name = new URL(request.url).pathname.slice(1) || "index.html"
+        const body = files[name]
+        return body === undefined
+          ? new Response(null, { status: 404 })
+          : new Response(body, {
+              headers: { "content-type": name.endsWith(".html") ? "text/html" : "text/javascript" },
+            })
+      },
+    })
+  const bundle = { "index.html": "<!doctype html>", "boot.js": "", "app.js": "", "app_bg.wasm": "" }
+  const { "app_bg.wasm": _, ...incomplete } = bundle
+  const headers = { authorization: "Basic fixture" }
+  const servers = { embedded: pages(bundle), none: pages({}), incomplete: pages(incomplete) }
+  const origin = (name: keyof typeof servers) => servers[name].url.href.replace(/\/$/, "")
+  try {
+    expect(await verifyWebUi(origin("embedded"), headers, true)).toBe("embedded")
+    expect(await verifyWebUi(origin("none"), headers, false)).toBe("none")
+    await expect(verifyWebUi(origin("none"), headers, true)).rejects.toThrow("did not serve its page (HTTP 404)")
+    await expect(verifyWebUi(origin("embedded"), headers, false)).rejects.toThrow("answered 200")
+    await expect(verifyWebUi(origin("incomplete"), headers, true)).rejects.toThrow("did not serve app_bg.wasm")
+  } finally {
+    await Promise.all(Object.values(servers).map((server) => server.stop(true)))
+  }
 })
 
 const basic = (secret: string, user = "opencode") => `Basic ${Buffer.from(`${user}:${secret}`).toString("base64")}`
