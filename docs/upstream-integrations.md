@@ -48,7 +48,8 @@ the 2026-12-04 integration: 35 files, +607, −33 and 63 files, +1201, −61, do
 +1164, −64 against `de291ab7b` just before it, mostly because the measured context fix left; against `8ab0a0bf70` after
 the 2026-12-18 integration: 36 files, +586, −30 and 68 files, +1171, −56. The five files more are
 `packages/plugin/src/message.ts`, which upstream now also has, the two regenerated Rust client files and two new
-upstream test files adapted below):
+upstream test files adapted below; after the two changes of 2026-12-18 that keep a stuck Location from stopping the
+others: 39 files, +614, −34 and 71 files, +1200, −60):
 
 - `packages/{core,server,protocol,schema,plugin,client,tui}/src`, `packages/cli/src` and `packages/cli/script`: **43 →
   23 modified files, +698 → +442 lines, −30 → −19 lines**.
@@ -135,8 +136,9 @@ context has no equivalent for any of them; each is an upstream proposal candidat
   cursor encoding (`plugin-app-custom/test/server-message-cursor.test.ts`). Core cannot import the plugin, so the cursor
   stays shared in Schema while `message.list` is in Core. Consumers: `sessions` (`read`, `status`, `search`),
   `transcript`, `voice`, `watch` delegation, `live-activity`.
-- `request.pending`: pending permissions and forms of the live Locations, without booting historical Locations.
-  Consumers: `navigation`, `requests`, `watch`, `live-activity`, `sessions`, `session-family`.
+- `request.pending`: pending permissions and forms of the live Locations, without booting historical Locations and
+  without waiting for one that is still booting (see "No sweep over every Location waits for one that is booting"
+  below). Consumers: `navigation`, `requests`, `watch`, `live-activity`, `sessions`, `session-family`.
 - `job.background`, with `Job.backgrounded` in `packages/core/src/job.ts` (`core/test/job.test.ts`): running background
   shells and subagents with their sessions. Consumers: `navigation`, `live-activity`.
 - `mcp.callTool` (`MCP.ToolResult`/`CallToolError` in `packages/plugin/src/mcp.ts`). Consumer: `app-mentions`
@@ -248,6 +250,38 @@ Other customizations:
   resume that joined a skipped wake passes `continued` on. Thirteen empty wakes of upstream's tests that stand in for a
   notified child resume explicitly: twelve in `core/test/subagent-report.test.ts` (eleven in the ten cases that
   failed, one in a case that asserts silence and would have passed without executing) and one in upstream's new `core/test/subagent-join-restart.test.ts`.
+- No sweep over every Location waits for one that is booting (2026-12-18, our own change, no upstream PR). Files:
+  `packages/core/src/location-service-map.ts` (the optional `readyContext`), `packages/core/src/location-services.ts`
+  (`readyContext`, and `cachedContexts` skipping a boot in flight) and `packages/core/src/plugin/host.ts`
+  (`request.pending` reads through `readyContext`); tests `core/test/location-stuck.test.ts` and
+  `core/test/plugin/pending.test.ts`. **Why:** on 2026-12-18 the Mac's server stopped answering the native apps for
+  thirty minutes. One Location's boot never finished (next item), and `request.pending`, which the apps' navigation,
+  permission and session-family reads all go through, walked every cached Location and waited for that boot, so each
+  of those reads waited forever, whatever Location it was asked on. The map offered only reads that join a boot in
+  flight. A Location that is still booting has no permission request or form yet, so leaving it out loses nothing,
+  and a boot has no deadline, so waiting for it can be waiting forever. Upstream's idle sweep has the same wait: with
+  one boot stuck it stopped evicting every other idle Location, which `cachedContexts` skipping boots in flight also
+  cures; a stuck Location is now evicted like an idle one once its time to live passes. Without the change, three
+  cases fail: `pending()` does not answer within two seconds while a boot is held, the map hands nothing out as ready,
+  and the idle sweep never evicts the idle Location. **Exit:** upstream offers a read of the Locations that finished
+  booting (or bounds a Location's boot) and its idle sweep stops waiting on boots in flight; then use upstream's and
+  drop `readyContext`. Worth proposing upstream: the idle-sweep half reproduces with upstream alone.
+- A missing directory is rejected before its ancestors are read (2026-12-18, our own containment, no upstream PR).
+  File: `packages/core/src/instance.ts` (one line moved: `FileSystem.node` is listed right after `Location.node`
+  instead of after `FileSystemSearch.node`); test `core/test/location-stuck.test.ts`. **Why:** a Location's nodes
+  build one after the other in the listed order, each after its dependencies. The node that rejects a missing
+  directory was listed twenty-fifth, so Config (a dependency of the third) had already walked the directory's
+  ancestors, resolving and listing each one. On macOS `/home` is an automounter trigger, and on the production Mac
+  opening it does not return (`ls /home` hangs there; its metadata reads fine). A request for a directory under
+  `/home` that does not exist (the Linux host's home, which a client sends to the Mac's server now and then) therefore
+  never got its 404: the boot waited inside Config forever, and stayed cached in that state. Reproduced on an isolated
+  server with the plugin loaded, and equally on the release before the 2.6.3 integration, so it is not a regression
+  of that integration: what changed is that opening `/home` now blocks on that Mac. Listed first, the same check
+  answers 404 in about 60 ms. A directory that exists under an ancestor that blocks would still wait; the item above
+  keeps that from reaching the other Locations. **Exit:** upstream rejects a missing directory before any node reads
+  its ancestors, or bounds the boot; then restore upstream's order. Worth an upstream issue: boot a Location for
+  `<existing parent>/missing` on a filesystem where resolving or listing the parent never returns, and the request
+  never answers.
 - Private environment (2026-11-09, our own change, no upstream PR). Files: `packages/util/src/private-env.ts` (new,
   with `private-env.test.ts`), `packages/server/src/process.ts` (one `PrivateEnv.load()` at the top of
   `ServerProcess.start`), `packages/core/src/config/variable.ts` (`{env:NAME}`) and `packages/core/src/integration.ts`
@@ -374,6 +408,12 @@ packages/core/test/job.test.ts
 packages/core/src/session/family.ts
 packages/schema/src/session-family.ts
 packages/core/test/session-family.test.ts
+# No sweep over every Location waits for one that is booting (packages/core/src/plugin/host.ts is listed above)
+packages/core/src/location-service-map.ts
+packages/core/src/location-services.ts
+packages/core/test/location-stuck.test.ts
+# A missing directory is rejected before its ancestors are read
+packages/core/src/instance.ts
 # session.scan
 packages/core/src/session.ts
 packages/core/src/session/store.ts
