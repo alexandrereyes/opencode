@@ -467,8 +467,9 @@ describe("subagent_join held subagent restart recovery", () => {
       expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
       expect((yield* jobRows(database, child))[0]?.recovery).toMatchObject({ afterSeq: 3 })
 
-      // The next turn runs while the second owned job still blocks, so the held cursor stays pinned.
-      yield* execution.wake(child)
+      // The next turn runs while the second owned job still blocks, so the held cursor stays pinned. The wake stands in
+      // for a notified child: with nothing admitted it starts no execution in this fork, so the turn resumes explicitly.
+      yield* execution.resume(child)
       yield* execution.awaitIdle(child)
       expect(turns).toBe(2)
       expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
