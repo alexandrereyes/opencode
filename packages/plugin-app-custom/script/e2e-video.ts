@@ -3,14 +3,14 @@
  * End to end with real models through the LLM proxy: an audio attachment heard by the model, and a local video
  * watched through `video_view` (docs/video.md), in a server of its own started from this checkout.
  *
- *   bun script/e2e-video.ts --audio <file> --video <file> [--only audio,direct,codemode,deaf]
+ *   bun script/e2e-video.ts --audio <file> [--audio <file>…] --video <file> [--only audio,direct,codemode,deaf]
  *
  * The server runs with a temporary home, database and configuration, a clean environment and no production service:
  * its only provider is the proxy, reached through a relay in this process that counts the requests and records what
  * each one carried (part types and sizes, never contents or URLs). The proxy does not authenticate its clients, so no
  * credential is read. Everything it created is removed at the end; `--keep` leaves it for inspection.
  *
- * Scenarios: `audio`, a prompt with the audio attached; `direct`, a prompt naming the video's path in a session
+ * Scenarios: `audio`, one prompt per audio file with it attached; `direct`, a prompt naming the video's path in a session
  * without Code Mode; `codemode`, the same with Code Mode; `deaf`, the same with a model that takes images only. It
  * prints one JSON report; judging the answers against what the files contain is left to the reader, except for the
  * words given with `--audio-says` and `--video-says` (comma separated, matched without case), which fail the run
@@ -25,7 +25,7 @@ import { OpenCode } from "@opencode/client"
 const args = parseArgs({
   args: Bun.argv.slice(2),
   options: {
-    audio: { type: "string" },
+    audio: { type: "string", multiple: true },
     video: { type: "string" },
     proxy: { type: "string", default: "http://llm-proxy-svc:8080" },
     model: { type: "string", default: "gpt-6.3-astra" },
@@ -38,9 +38,9 @@ const args = parseArgs({
     keep: { type: "boolean", default: false },
   },
 })
-const audio = args.values.audio && path.resolve(args.values.audio)
+const audios = (args.values.audio ?? []).map((file) => path.resolve(file))
 const video = args.values.video && path.resolve(args.values.video)
-if (!audio || !video) throw new Error("Usage: --audio FILE --video FILE")
+if (!audios.length || !video) throw new Error("Usage: --audio FILE [--audio FILE…] --video FILE")
 const proxy = args.values.proxy.replace(/\/+$/, "")
 const only = args.values.only.split(",")
 const budget = Number(args.values.budget)
@@ -252,18 +252,22 @@ const question =
   "Descreva o que aparece no vídeo, dizendo em que segundo a imagem muda, e transcreva palavra por palavra o que é dito nele."
 const words = (value: string) => value.split(",").flatMap((item) => (item.trim() ? [item.trim().toLowerCase()] : []))
 const scenarios: Scenario[] = [
-  {
-    name: "audio",
-    model: "hearing",
-    text: "Transcreva palavra por palavra o áudio anexado.",
-    files: [
-      {
-        uri: `data:application/octet-stream;base64,${Buffer.from(await Bun.file(audio).arrayBuffer()).toString("base64")}`,
-        name: path.basename(audio),
-      },
-    ],
-    says: words(args.values["audio-says"]),
-  },
+  ...(await Promise.all(
+    audios.map(
+      async (audio): Promise<Scenario> => ({
+        name: `audio ${path.basename(audio)}`,
+        model: "hearing",
+        text: "Transcreva palavra por palavra o áudio anexado.",
+        files: [
+          {
+            uri: `data:application/octet-stream;base64,${Buffer.from(await Bun.file(audio).arrayBuffer()).toString("base64")}`,
+            name: path.basename(audio),
+          },
+        ],
+        says: words(args.values["audio-says"]),
+      }),
+    ),
+  )),
   {
     name: "direct",
     model: "hearing",
@@ -334,6 +338,10 @@ async function run(scenario: Scenario) {
                         const kind = part.type === "text" ? "text" : part.mime
                         return { ...counts, [kind]: (counts[kind] ?? 0) + 1 }
                       }, {}),
+                      // The range each audio of the result covers, as the text before it says.
+                      audio: item.state.content.flatMap((part) =>
+                        part.type === "text" && part.text.startsWith("Audio [") ? [part.text] : [],
+                      ),
                     }
                   : {}),
               },
@@ -400,7 +408,7 @@ try {
     "the plugin to look for the video connector",
   )
   await Bun.sleep(500)
-  for (const scenario of scenarios.filter((item) => only.includes(item.name))) {
+  for (const scenario of scenarios.filter((item) => only.includes(item.name.split(" ")[0]))) {
     console.error(`Running ${scenario.name}…`)
     reports.push(await run(scenario))
   }

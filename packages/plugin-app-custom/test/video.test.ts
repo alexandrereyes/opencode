@@ -14,7 +14,7 @@ import { it } from "../../core/test/lib/effect"
 import { available, deafNote, defaults, makeVideo, toolName } from "../src/video"
 import { limits } from "../src/video/connector"
 import { storage } from "./fixture/storage"
-import { frame, sound, videoProxy, videoTool } from "./fixture/video-proxy"
+import { frame, videoProxy, videoTool } from "./fixture/video-proxy"
 
 const model = (id: string, input: string[]) => ({
   ...Model.Ref.parse(`llm-proxy/${id}`),
@@ -110,12 +110,14 @@ it.effect("the first window uploads the file, later windows and pages reuse it, 
       expect(item.headers["user-agent"]).not.toBe("opencode")
     }
 
-    // One page: its metadata, then each frame after its time, then the audio after its range.
+    // One page: its metadata, then each frame after its time, then the audio after its range. The connector sent the
+    // audio as two pieces that follow each other; the page hands them on as one.
     expect(kinds(first).slice(0, 5)).toEqual(["text", "text", "image/png", "text", "image/png"])
     expect(kinds(first).slice(-2)).toEqual(["text", "audio/wav"])
+    expect(kinds(first).filter((kind) => kind === "audio/wav")).toHaveLength(1)
     expect(first.content[1]).toEqual({ type: "text", text: "Frame at 0.000000000 seconds." })
     expect(first.content[2]).toEqual({ type: "file", uri: `data:image/png;base64,${frame}`, mime: "image/png" })
-    expect(first.content.at(-1)).toEqual({ type: "file", uri: `data:audio/wav;base64,${sound}`, mime: "audio/wav" })
+    expect(first.content.at(-2)).toEqual({ type: "text", text: "Audio [0.000s, 11.000s]" })
     const page = first.content[0]
     const cursor: unknown = page.type === "text" ? JSON.parse(page.text).next_cursor : undefined
     if (typeof cursor !== "string") throw new Error("the first page of a 30 second video names the next one")

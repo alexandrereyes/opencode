@@ -8,6 +8,7 @@ import { Tool } from "@opencode/schema/tool"
 import { Clock, Deferred, Duration, Effect, Exit, Option, Schema, Semaphore, Stream } from "effect"
 import { FetchHttpClient, type HttpClient } from "effect/http"
 import type { Context } from "../context.js"
+import { joinAudio } from "./audio.js"
 import { type Block, type ConnectorError, type Route, limits, offered, upload, view } from "./connector.js"
 
 export const toolName = "video_view"
@@ -43,6 +44,7 @@ export const description = [
   "Accepts MP4, MOV and WebM files up to 512 MB and refuses anything else. The first call for a file uploads it to the storage of the account that serves this conversation, where it stays for seven days; later calls reuse that upload.",
   "Each call covers one window of the video and returns one page of it. The first text block is JSON with the video's duration, dimensions, frame rate, whether it has audio, the window and next_cursor. While next_cursor is not null, more of the window remains: call again with the same arguments plus cursor set to that value.",
   "Start with a sparse, low-resolution pass over the whole video, then go back to the stretches that matter with a narrower window, a higher fps or a higher resolution.",
+  "A page carries more audio the fewer frames come with it, so to follow speech that lasts longer than half a minute, ask for the audio on its own or with sparse frames.",
   "The conversation keeps only the few most recent pieces of audio: once a later result brings more audio, earlier audio can no longer be heard. So whenever a result brings audio you need, write what it says in your reply before making the next call, and answer from those notes instead of requesting the same audio again.",
 ].join(" ")
 
@@ -288,7 +290,8 @@ export function makeVideo(ctx: VideoContext) {
     )
     return {
       content: [
-        ...blocks.map((block) =>
+        // One audio per page where the pieces allow it: the core keeps only a few audio items of a conversation.
+        ...joinAudio(blocks).map((block) =>
           block.type === "text"
             ? { type: "text" as const, text: block.text }
             : { type: "file" as const, uri: `data:${block.mime};base64,${block.data}`, mime: block.mime },
