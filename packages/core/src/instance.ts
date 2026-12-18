@@ -71,6 +71,10 @@ export { Service, node, type Interface } from "./instance/service.js"
 const nodes = [
   App.node,
   Location.node,
+  // Custom (docs/upstream-integrations.md, "A missing directory is rejected before its ancestors are read"): upstream
+  // lists FileSystem after FileSystemSearch below. Nodes build in this order, each after its dependencies, and
+  // FileSystem is the one that rejects a missing directory.
+  FileSystem.node,
   LocationLifecycle.node,
   Environment.node,
   Environments.node,
@@ -94,7 +98,6 @@ const nodes = [
   PluginSupervisor.node,
   WorktreeStrategies.node,
   FileSystemSearch.node,
-  FileSystem.node,
   ShellSelect.node,
   Pty.node,
   Shell.node,

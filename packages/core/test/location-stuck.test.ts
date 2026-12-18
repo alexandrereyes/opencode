@@ -1,6 +1,7 @@
 import fs from "fs/promises"
+import path from "path"
 import { describe, expect } from "bun:test"
-import { Context, Effect, Exit, FileSystem as PlatformFileSystem, Layer, Option, Scope } from "effect"
+import { Cause, Context, Effect, Exit, FileSystem as PlatformFileSystem, Layer, Option, Scope } from "effect"
 import { TestClock } from "effect/testing"
 import { makeGlobalNode } from "@opencode/util/effect/app-node"
 import { filesystem } from "@opencode/util/effect/app-node-platform"
@@ -9,6 +10,7 @@ import { Global } from "@opencode/util/global"
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem"
 import { Bus } from "@opencode/core/bus"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
+import { FileSystem } from "@opencode/core/filesystem"
 import { Watcher } from "@opencode/core/filesystem/watcher"
 import { Job } from "@opencode/core/job"
 import { Location } from "@opencode/core/location"
@@ -51,6 +53,30 @@ const base = [
 ]
 
 describe("a Location whose boot cannot finish", () => {
+  it.live("a missing directory is rejected without reading its ancestors", () =>
+    Effect.gen(function* () {
+      const parent = yield* tmpdirScoped()
+      const resolved = yield* Effect.promise(() => fs.realpath(parent.path))
+      const reads = { count: 0 }
+      const context = yield* Layer.build(
+        AppNodeBuilder.build(LocationServiceMap.node, [...base, blocking(() => resolved, reads)]),
+      )
+      const locations = Context.get(context, LocationServiceMap.Service)
+      const missing = Location.Ref.make({ directory: AbsolutePath.make(path.join(resolved, "gone")) })
+
+      const exit = yield* locations
+        .contextEffect(missing)
+        .pipe(Effect.scoped, Effect.exit, Effect.timeoutOption("10 seconds"))
+
+      // None here is the boot still waiting on the ancestor.
+      expect(Option.map(exit, (result) => (Exit.isFailure(result) ? Cause.squash(result.cause) : undefined))).toEqual(
+        Option.some(expect.any(FileSystem.DirectoryNotFoundError)),
+      )
+      expect(reads.count).toBe(0)
+      expect(yield* locations.has(missing)).toBe(false)
+    }),
+  )
+
   it.live("is not handed out as ready, and does not make the others wait", () =>
     Effect.gen(function* () {
       const [healthy, held] = [yield* tmpdirScoped(), yield* tmpdirScoped()]
