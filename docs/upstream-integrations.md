@@ -611,8 +611,10 @@ transport, async tools in `packages/ai`).
   same way on the custom parent `5babae2ee1`. The production server runs without `LANG` and with Homebrew first on
   `PATH`; whether to fix the recognition or the server's environment is open.
 - Not done: `custom:prepare` itself (it requires the `custom` branch); a Rune Web build and a release that embeds
-  it; a sandbox check with the native apps; a real audio request through `llm-proxy`; the native-app check of the MCP
-  exit condition in `docs/upstream-overrides.md`; the Windows and Linux legs.
+  it; a sandbox check with the native apps; the native-app check of the MCP exit condition in
+  `docs/upstream-overrides.md`; the Windows and Linux legs. Real audio requests through `llm-proxy` (m4a, mp3 and wav
+  attachments, and the audio of videos) were made afterwards with the video tool, from a server of this code with
+  the custom plugin loaded; the plugin's `docs/video.md` has them.
 
 ## V2 integration — 2026-12-04
 
