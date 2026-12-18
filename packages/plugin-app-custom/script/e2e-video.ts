@@ -73,7 +73,8 @@ function census(input: unknown) {
   for (const item of Array.isArray(input) ? input : []) {
     if (item.type === "function_call_output" && Array.isArray(item.output))
       for (const part of item.output) add(`output.${part.type}`)
-    if (item.type === "message" && Array.isArray(item.content)) for (const part of item.content) add(`${item.role}.${part.type}`)
+    if (item.type === "message" && Array.isArray(item.content))
+      for (const part of item.content) add(`${item.role}.${part.type}`)
     if (item.type === "function_call") add(`call.${item.name}`)
   }
   return counts
@@ -89,7 +90,11 @@ const relay = Bun.serve({
     if (conversation && entries.filter((item) => item.path.endsWith("/responses")).length >= budget)
       return Response.json({ error: { message: "e2e-video: request budget spent" } }, { status: 400 })
     const body = request.method === "GET" ? undefined : new Uint8Array(await request.arrayBuffer())
-    const json = body && (await Promise.resolve().then(() => JSON.parse(new TextDecoder().decode(body))).catch(() => undefined))
+    const json =
+      body &&
+      (await Promise.resolve()
+        .then(() => JSON.parse(new TextDecoder().decode(body)))
+        .catch(() => undefined))
     const headers = new Headers(request.headers)
     headers.delete("host")
     headers.delete("content-length")
@@ -187,7 +192,9 @@ const listener = Bun.listen({ hostname: "127.0.0.1", port: 0, socket: { data() {
 const port = listener.port
 listener.stop(true)
 console.error("Building the custom plugin…")
-const built = Bun.spawnSync([process.execPath, "run", "build"], { cwd: path.join(source, "packages/plugin-app-custom") })
+const built = Bun.spawnSync([process.execPath, "run", "build"], {
+  cwd: path.join(source, "packages/plugin-app-custom"),
+})
 if (built.exitCode !== 0) throw new Error("The plugin build failed")
 const commit = new TextDecoder().decode(Bun.spawnSync(["git", "rev-parse", "HEAD"], { cwd: source }).stdout).trim()
 const log = Bun.file(path.join(work, "server.log"))
@@ -298,7 +305,9 @@ async function run(scenario: Scenario) {
     .join("\n")
   // Requests still in flight (a title, say) are given a moment to finish before the count.
   await Bun.sleep(1_500)
-  const mine = entries.slice(from).filter((item) => item.session === session.id || item.headers["x-session-affinity"] === session.id)
+  const mine = entries
+    .slice(from)
+    .filter((item) => item.session === session.id || item.headers["x-session-affinity"] === session.id)
   const steps = mine.filter((item) => item.path.endsWith("/responses") && item.tools?.length)
   const other = entries.slice(from).filter((item) => item.path.endsWith("/responses") && !steps.includes(item))
   const sent = mine.filter((item) => !item.path.endsWith("/responses"))
@@ -362,7 +371,8 @@ async function run(scenario: Scenario) {
 const reports = []
 try {
   await until(
-    async () => ((await fetch(`${base}/api/info`, { headers, signal: AbortSignal.timeout(2_000) })).ok ? true : undefined),
+    async () =>
+      (await fetch(`${base}/api/info`, { headers, signal: AbortSignal.timeout(2_000) })).ok ? true : undefined,
     90_000,
     "the server",
   )

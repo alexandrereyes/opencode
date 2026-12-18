@@ -111,7 +111,10 @@ export const videoProxy = Effect.acquireRelease(
       const from = page[0] ?? start
       const until = more ? (page.at(-1) ?? end) : end
       const audio = modalities.includes("audio")
-        ? Array.from({ length: Math.ceil((until - from) / secondsPerAudio) }, (_, index) => from + index * secondsPerAudio)
+        ? Array.from(
+            { length: Math.ceil((until - from) / secondsPerAudio) },
+            (_, index) => from + index * secondsPerAudio,
+          )
         : []
       return rpc(id, {
         result: {
@@ -193,7 +196,8 @@ export const videoProxy = Effect.acquireRelease(
         if (blob && request.method === "PUT") {
           const file = files.get(blob)
           const bytes = new Uint8Array(await request.arrayBuffer())
-          if (!file || url.searchParams.get("sig") !== `signed-${blob}`) return new Response("forbidden", { status: 403 })
+          if (!file || url.searchParams.get("sig") !== `signed-${blob}`)
+            return new Response("forbidden", { status: 403 })
           if (headers["x-ms-blob-type"] !== "BlockBlob" || bytes.byteLength !== file.size)
             return new Response("bad upload", { status: 400 })
           file.bytes = bytes
@@ -205,11 +209,16 @@ export const videoProxy = Effect.acquireRelease(
           if (!file?.bytes) return Response.json({ status: "error", error_message: "the bytes never arrived" })
           if (state.retries-- > 0) return Response.json({ status: "retry" })
           file.ready = true
-          return Response.json({ status: "success", download_url: `${url.origin}/blob/${finished}`, file_name: file.name })
+          return Response.json({
+            status: "success",
+            download_url: `${url.origin}/blob/${finished}`,
+            file_name: file.name,
+          })
         }
 
         if (call) {
-          if (state.garbled) return new Response("<html>bad gateway</html>", { headers: { "content-type": "text/html" } })
+          if (state.garbled)
+            return new Response("<html>bad gateway</html>", { headers: { "content-type": "text/html" } })
           if (call.method === "initialize")
             return Response.json(
               { jsonrpc: "2.0", id: call.id, result: { protocolVersion: "2025-06-18", capabilities: { tools: {} } } },
@@ -232,7 +241,9 @@ export const videoProxy = Effect.acquireRelease(
           }
           if (call.method === "tools/call") {
             if (call.params?.name !== videoTool || !state.tools.includes(videoTool))
-              return rpc(call.id, { error: { code: -32001, message: "Unknown tool", data: { name: call.params?.name } } })
+              return rpc(call.id, {
+                error: { code: -32001, message: "Unknown tool", data: { name: call.params?.name } },
+              })
             return viewed(call.id, call.params.arguments ?? {})
           }
           return rpc(call.id, { error: { code: -32601, message: "Method not found" } })

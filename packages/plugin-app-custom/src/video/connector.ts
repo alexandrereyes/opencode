@@ -193,7 +193,11 @@ const notOffered = new Set([-32001, -32601])
 const connect = <A>(
   route: Route,
   use: (
-    request: (method: string, params: unknown, timeout: Duration.Duration) => Effect.Effect<unknown, ConnectorError, HttpClient.HttpClient>,
+    request: (
+      method: string,
+      params: unknown,
+      timeout: Duration.Duration,
+    ) => Effect.Effect<unknown, ConnectorError, HttpClient.HttpClient>,
   ) => Effect.Effect<A, ConnectorError, HttpClient.HttpClient>,
 ) =>
   Effect.gen(function* () {
@@ -235,9 +239,7 @@ const connect = <A>(
               .join("\n"),
           )
         : [response.text]
-      const message = texts
-        .flatMap((text) => Option.toArray(decodeJson(Message, text)))
-        .find((item) => item.id === id)
+      const message = texts.flatMap((text) => Option.toArray(decodeJson(Message, text))).find((item) => item.id === id)
       if (!message) return yield* unreachable("The video connector sent an answer this server cannot read.")
       if (message.error)
         return yield* new ConnectorError({
@@ -258,12 +260,16 @@ const connect = <A>(
 /** Whether the apps server offers the video tool to the account that answers this route. */
 export const offered = Effect.fn("Video.offered")(function* (route: Route) {
   return yield* connect(route, (request) => {
-    const page = (cursor: string | undefined, left: number): Effect.Effect<boolean, ConnectorError, HttpClient.HttpClient> =>
+    const page = (
+      cursor: string | undefined,
+      left: number,
+    ): Effect.Effect<boolean, ConnectorError, HttpClient.HttpClient> =>
       Effect.gen(function* () {
         const listed = Schema.decodeUnknownOption(Listed)(
           yield* request("tools/list", cursor ? { cursor } : {}, limits.request),
         )
-        if (Option.isNone(listed)) return yield* unreachable("The video connector sent a tool list this server cannot read.")
+        if (Option.isNone(listed))
+          return yield* unreachable("The video connector sent a tool list this server cannot read.")
         if (listed.value.tools.some((tool) => tool.name === connectorTool)) return true
         if (!listed.value.nextCursor || left <= 1) return false
         return yield* page(listed.value.nextCursor, left - 1)

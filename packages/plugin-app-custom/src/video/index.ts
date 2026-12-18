@@ -12,9 +12,9 @@ import { type Block, type ConnectorError, type Route, limits, offered, upload, v
 
 export const toolName = "video_view"
 
-export const uploadsKey = "video:uploads"
+const uploadsKey = "video:uploads"
 /** The proxy whose apps server was last found offering the video tool. */
-export const connectorKey = "video:connector"
+const connectorKey = "video:connector"
 
 export const defaults = {
   /** A proxy or account without the connector is asked again this often. */
@@ -29,7 +29,7 @@ export const defaults = {
  * connector call must carry the ones the conversation's own requests carry, or the proxy may serve them with another
  * account, which cannot read the file. This is the only place that names them.
  */
-export const sessionHeaders = [
+const sessionHeaders = [
   "x-session-affinity",
   "x-opencode-session",
   "x-session-id",
@@ -48,8 +48,7 @@ export const description = [
 
 export const Input = Schema.Struct({
   path: Schema.String.annotate({
-    description:
-      "Path of the video file, absolute or relative to the working directory, exactly as it was given.",
+    description: "Path of the video file, absolute or relative to the working directory, exactly as it was given.",
   }),
   start: optional(
     Schema.Number.check(Schema.isGreaterThanOrEqualTo(0)).annotate({
@@ -58,8 +57,7 @@ export const Input = Schema.Struct({
   ),
   end: optional(
     Schema.Number.check(Schema.isGreaterThan(0)).annotate({
-      description:
-        "Exclusive end of the window, in seconds, after start. Defaults to up to ten minutes after start.",
+      description: "Exclusive end of the window, in seconds, after start. Defaults to up to ten minutes after start.",
     }),
   ),
   fps: optional(
@@ -126,7 +124,9 @@ export type VideoContext = {
 type Call = Pick<Tool.Context, "sessionID" | "agent" | "messageID" | "id">
 
 declare global {
-  var opencodeCustomVideoProbes: Map<string, { readonly at: number; readonly answer: Deferred.Deferred<boolean> }> | undefined
+  var opencodeCustomVideoProbes:
+    | Map<string, { readonly at: number; readonly answer: Deferred.Deferred<boolean> }>
+    | undefined
 }
 
 /**
@@ -154,7 +154,9 @@ export const available = Effect.fn("Video.available")(function* (url: string, re
   probes().set(url, { at: now, answer })
   return yield* offered({ url, headers: {} }).pipe(
     Effect.provide(FetchHttpClient.layer),
-    Effect.catch((error) => Effect.as(Effect.logDebug("Video connector unavailable", { reason: error.message }), false)),
+    Effect.catch((error) =>
+      Effect.as(Effect.logDebug("Video connector unavailable", { reason: error.message }), false),
+    ),
     // An interrupted look answers no, so a Location waiting on it asks again instead of waiting forever.
     Effect.onExit((exit) => Deferred.done(answer, Exit.isSuccess(exit) ? exit : Exit.succeed(false))),
     Effect.tap((found) => Effect.sync(() => found && probes().delete(url))),
@@ -181,10 +183,7 @@ export const registerVideo = Effect.fn("Video.register")(function* (ctx: Context
     Effect.forkScoped({ startImmediately: true }),
   )
   // The tool appears once the connector is known; nothing waits for it, and requests made before simply lack it.
-  yield* video.ready.pipe(
-    Effect.andThen(ctx.tool.transform((editor) => editor.add(video.tool))),
-    Effect.forkScoped,
-  )
+  yield* video.ready.pipe(Effect.andThen(ctx.tool.transform((editor) => editor.add(video.tool))), Effect.forkScoped)
 })
 
 export function makeVideo(ctx: VideoContext) {
@@ -231,7 +230,10 @@ export function makeVideo(ctx: VideoContext) {
 
   /** The proxy route of a conversation; one that never made a request is known by its own ID. */
   const routeOf = (sessionID: string) => {
-    const headers = sessions.get(sessionID)?.headers ?? { "x-session-affinity": sessionID, "x-opencode-session-id": sessionID }
+    const headers = sessions.get(sessionID)?.headers ?? {
+      "x-session-affinity": sessionID,
+      "x-opencode-session-id": sessionID,
+    }
     const lower = Object.fromEntries(Object.entries(headers).map(([name, value]) => [name.toLowerCase(), value]))
     return {
       route: { url: ctx.url, headers } satisfies Route,
