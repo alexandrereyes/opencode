@@ -114,9 +114,8 @@ export async function publish(home: string, commit: string, staging?: string) {
 }
 
 /**
- * How a release gets its web UI. Upstream's web app is the Rune Web bundle since 2.6, built with a Rust toolchain
- * outside this script, so the operator names a prebuilt bundle or asks for a release without the web UI. Nothing is
- * assumed: a release never loses the web UI unnoticed.
+ * How a release gets its web UI. A release has none unless the operator names a prebuilt Rune Web bundle: upstream's
+ * web app is built with a Rust toolchain outside this script, and production does not use it.
  */
 export function webUi(env: Record<string, string | undefined>) {
   const bundle = env.OPENCODE_WEB_DIR?.trim()
@@ -124,10 +123,7 @@ export function webUi(env: Record<string, string | undefined>) {
     if (!path.isAbsolute(bundle)) throw new Error("OPENCODE_WEB_DIR must be an absolute path")
     return { flags: [], description: `embedded Rune Web bundle ${bundle}` }
   }
-  if (env.OPENCODE_CUSTOM_WEB === "none") return { flags: ["--skip-web-ui"], description: "no web UI" }
-  throw new Error(
-    "Choose the release's web UI: set OPENCODE_WEB_DIR to a prebuilt Rune Web bundle (cd packages/desktop && pwsh scripts/web.ps1 -NoServe writes target/web), or OPENCODE_CUSTOM_WEB=none for a release without the web UI",
-  )
+  return { flags: ["--skip-web-ui"], description: "no web UI" }
 }
 
 /** The files Rune Web starts from besides its page; upstream's build refuses a bundle without them. */
