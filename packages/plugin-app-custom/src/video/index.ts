@@ -13,6 +13,8 @@ import { type Block, type ConnectorError, type Route, limits, offered, upload, v
 export const toolName = "video_view"
 
 export const uploadsKey = "video:uploads"
+/** The proxy whose apps server was last found offering the video tool. */
+export const connectorKey = "video:connector"
 
 export const defaults = {
   /** A proxy or account without the connector is asked again this often. */
@@ -41,7 +43,7 @@ export const description = [
   "Accepts MP4, MOV and WebM files up to 512 MB and refuses anything else. The first call for a file uploads it to the storage of the account that serves this conversation, where it stays for seven days; later calls reuse that upload.",
   "Each call covers one window of the video and returns one page of it. The first text block is JSON with the video's duration, dimensions, frame rate, whether it has audio, the window and next_cursor. While next_cursor is not null, more of the window remains: call again with the same arguments plus cursor set to that value.",
   "Start with a sparse, low-resolution pass over the whole video, then go back to the stretches that matter with a narrower window, a higher fps or a higher resolution.",
-  "Audio arrives in pieces of a few seconds, and older pieces are dropped from the conversation as new ones arrive, so write down what a page says before requesting the next one.",
+  "The conversation keeps only the few most recent pieces of audio: once a later result brings more audio, earlier audio can no longer be heard. So whenever a result brings audio you need, write what it says in your reply before making the next call, and answer from those notes instead of requesting the same audio again.",
 ].join(" ")
 
 export const Input = Schema.Struct({
@@ -128,8 +130,9 @@ declare global {
 }
 
 /**
- * What each proxy answered about the connector. A global slot, not module scope: the plugin loader evaluates this
- * module again for every Location, and one answer serves them all instead of one tool list per Location.
+ * Looks for the connector that are under way, and recent ones that found none. A global slot, not module scope: the
+ * plugin loader evaluates this module again for every Location, and one look serves them all instead of one tool
+ * list per Location.
  */
 function probes() {
   globalThis.opencodeCustomVideoProbes ??= new Map()
@@ -137,8 +140,8 @@ function probes() {
 }
 
 /**
- * Whether the proxy's apps server offers the video tool. A yes is kept until a call finds the tool gone; a no, or a
- * proxy that did not answer, is asked again after `retry`. Never fails.
+ * Whether the proxy's apps server offers the video tool. Locations asking together share one look, and a no, or a
+ * proxy that did not answer, stands for `retry`. Never fails.
  */
 export const available = Effect.fn("Video.available")(function* (url: string, retry: Duration.Input = defaults.retry) {
   const now = yield* Clock.currentTimeMillis
@@ -152,8 +155,9 @@ export const available = Effect.fn("Video.available")(function* (url: string, re
   return yield* offered({ url, headers: {} }).pipe(
     Effect.provide(FetchHttpClient.layer),
     Effect.catch((error) => Effect.as(Effect.logDebug("Video connector unavailable", { reason: error.message }), false)),
-    // An interrupted probe answers no, so a Location waiting on it asks again instead of waiting forever.
+    // An interrupted look answers no, so a Location waiting on it asks again instead of waiting forever.
     Effect.onExit((exit) => Deferred.done(answer, Exit.isSuccess(exit) ? exit : Exit.succeed(false))),
+    Effect.tap((found) => Effect.sync(() => found && probes().delete(url))),
   )
 })
 
@@ -176,11 +180,11 @@ export const registerVideo = Effect.fn("Video.register")(function* (ctx: Context
     Effect.ignore,
     Effect.forkScoped({ startImmediately: true }),
   )
-  // The tool appears once the connector answers; nothing waits for it, and requests made before simply lack it.
-  yield* Effect.gen(function* () {
-    while (!(yield* available(url))) yield* Effect.sleep(defaults.retry)
-    yield* ctx.tool.transform((editor) => editor.add(video.tool))
-  }).pipe(Effect.forkScoped)
+  // The tool appears once the connector is known; nothing waits for it, and requests made before simply lack it.
+  yield* video.ready.pipe(
+    Effect.andThen(ctx.tool.transform((editor) => editor.add(video.tool))),
+    Effect.forkScoped,
+  )
 })
 
 export function makeVideo(ctx: VideoContext) {
@@ -276,7 +280,7 @@ export function makeVideo(ctx: VideoContext) {
         ),
       )
     const blocks = yield* attempt(true).pipe(
-      Effect.tapError((error) => (error.kind === "missing" ? Effect.sync(() => probes().delete(ctx.url)) : Effect.void)),
+      Effect.tapError((error) => (error.kind === "missing" ? lost : Effect.void)),
       Effect.provide(FetchHttpClient.layer),
       Effect.mapError(failure),
     )
@@ -323,6 +327,19 @@ export function makeVideo(ctx: VideoContext) {
       }),
     )
 
+  /**
+   * Ends once the connector is known to be offered: remembered from an earlier look, which survives a restart so the
+   * tool is there for the first request, or found now, asking again while the answer is no.
+   */
+  const ready = Effect.gen(function* () {
+    if ((yield* ctx.storage.get(connectorKey)) === ctx.url) return
+    while (!(yield* available(ctx.url))) yield* Effect.sleep(defaults.retry)
+    yield* ctx.storage.update(connectorKey, () => [ctx.url, undefined])
+  })
+
+  /** A call found the tool gone: the next Location to start looks again instead of trusting the record. */
+  const lost = ctx.storage.update(connectorKey, () => [undefined, undefined])
+
   const forget = (fileID: string) =>
     ctx.storage.update(uploadsKey, (current) => {
       const kept = decodeUploads(current).filter((item) => item.fileID !== fileID)
@@ -332,6 +349,7 @@ export function makeVideo(ctx: VideoContext) {
   return {
     gate,
     route,
+    ready,
     execute,
     forgetModels: Effect.sync(() => inputs.clear()),
     tool: {

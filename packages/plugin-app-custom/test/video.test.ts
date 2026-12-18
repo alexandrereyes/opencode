@@ -35,18 +35,22 @@ const setup = (options: { readonly deny?: boolean } = {}) =>
     const clip = path.join(tmp.path, "clip.mp4")
     yield* Effect.promise(() => fs.writeFile(clip, mp4("a ten second clip")))
     const asked: { action: string; resources: readonly string[] }[] = []
-    const video = makeVideo({
-      url: proxy.url,
-      directory: tmp.path,
-      storage: storage(),
-      permission: {
-        assert: (input) =>
-          options.deny
-            ? Effect.fail(new Tool.Error({ message: "The user's rules deny this" }))
-            : Effect.sync(() => void asked.push({ action: input.action, resources: input.resources })),
-      },
-      model: { list: () => Effect.succeed({ data: [hearing, seeing, reading] }) },
-    })
+    const kept = storage()
+    /** The plugin as a server start builds it: with what the last run stored, or with nothing. */
+    const restarted = (remembering: boolean) =>
+      makeVideo({
+        url: proxy.url,
+        directory: tmp.path,
+        storage: remembering ? kept : storage(),
+        permission: {
+          assert: (input) =>
+            options.deny
+              ? Effect.fail(new Tool.Error({ message: "The user's rules deny this" }))
+              : Effect.sync(() => void asked.push({ action: input.action, resources: input.resources })),
+        },
+        model: { list: () => Effect.succeed({ data: [hearing, seeing, reading] }) },
+      })
+    const video = restarted(true)
     const scope = (sessionID: string, by: Model.Ref) => ({
       sessionID: Session.ID.make(sessionID),
       agent: Agent.ID.make("build"),
@@ -74,7 +78,7 @@ const setup = (options: { readonly deny?: boolean } = {}) =>
         id: Tool.CallID.make("call_video"),
       })
     const sources = () => proxy.views().map((args) => args.source_ref)
-    return { proxy, tmp, clip, asked, offers, speaks, view, sources }
+    return { proxy, tmp, clip, asked, video, restarted, offers, speaks, view, sources }
   })
 
 const kinds = (result: { content: ReadonlyArray<Tool.Content> }) =>
@@ -321,13 +325,13 @@ it.effect("a missing connector and a failing proxy are told apart, and nothing e
   }),
 )
 
-it.effect("the connector is looked for once per proxy, asked again only after a no, and never called", () =>
+it.effect("Locations starting together share one look for the connector, and a no is asked again only later", () =>
   Effect.gen(function* () {
-    const { proxy, view } = yield* setup()
+    const { proxy } = yield* setup()
     const asks = () => proxy.requests.filter((item) => item.rpc === "initialize").length
     proxy.state.tools = proxy.state.tools.filter((name) => name !== videoTool)
 
-    // Two Locations starting together share one look, which reads every page of the tool list.
+    // The look reads every page of the tool list before it answers no.
     expect(yield* Effect.all([available(proxy.url), available(proxy.url)], { concurrency: 2 })).toEqual([false, false])
     expect(proxy.requests.filter((item) => item.rpc === "tools/list")).toHaveLength(2)
     expect(asks()).toBe(1)
@@ -338,16 +342,32 @@ it.effect("the connector is looked for once per proxy, asked again only after a 
     expect(yield* available(proxy.url)).toBe(true)
     expect(asks()).toBe(2)
 
-    // A yes is kept, until a call finds the tool gone.
-    yield* TestClock.adjust("30 days")
-    expect(yield* available(proxy.url)).toBe(true)
+    // A proxy that does not answer counts as a no, and looking never calls a tool.
+    expect(yield* available("http://127.0.0.1:1")).toBe(false)
+    expect(proxy.called()).toEqual([])
+  }),
+)
+
+it.effect("a found connector is remembered across restarts, until a call finds it gone", () =>
+  Effect.gen(function* () {
+    const { proxy, video, restarted, view } = yield* setup()
+    const asks = () => proxy.requests.filter((item) => item.rpc === "tools/list").length
+    yield* video.ready
+    expect(asks()).toBe(1)
+    // The next start of the server has the tool at once; one that never knew the proxy has to look.
+    yield* restarted(true).ready
+    expect(asks()).toBe(1)
+    yield* restarted(false).ready
     expect(asks()).toBe(2)
+
+    // The account lost the connector: after the call that found out, a start waits for it to come back.
     proxy.state.tools = proxy.state.tools.filter((name) => name !== videoTool)
     yield* view("ses_a", { path: "clip.mp4" }).pipe(Effect.flip)
-    expect(yield* available(proxy.url)).toBe(false)
-
-    // A proxy that does not answer counts as a no.
-    expect(yield* available("http://127.0.0.1:1")).toBe(false)
-    expect(proxy.called()).toEqual([videoTool])
+    const waiting = yield* restarted(true).ready.pipe(Effect.forkChild({ startImmediately: true }))
+    yield* advance(() => asks() === 4)
+    expect(waiting.pollUnsafe()).toBeUndefined()
+    proxy.state.tools.push(videoTool)
+    yield* advance(() => waiting.pollUnsafe() !== undefined)
+    expect(asks()).toBe(6)
   }),
 )

@@ -78,16 +78,18 @@ request, never as a reference to the stored file.
 
 - **Only with the proxy configured** (`OPENCODE_LLM_PROXY_URL`).
 - **Only when the apps server lists the video tool.** The plugin looks for it in the background when a Location
-  starts, once per proxy for the whole server process, and looks again every five minutes while the answer is no.
-  Nothing waits for that: a request made before the answer simply does not have the tool.
+  starts, and looks again every five minutes while the answer is no. Nothing waits for that: a request made before
+  the answer simply does not have the tool. Locations starting together share one look, because the list is large
+  (about 2 MB, 457 tools on 18/12/2026). A yes is remembered across restarts, so a session resumed right after a
+  restart has the tool on its first request.
 - **Only to models that take images.** A model that cannot see frames gets nothing from the tool, so it is left
   out of that model's requests; the list stays the same for a given model, which keeps the prompt cache.
 - **As a direct tool, also in sessions with Code Mode.** A tool called from a script returns its files without
   the text between them, so the frames would arrive without their times.
 
-The connector is released per account, and the account can change during a session. Being listed at the start is
-therefore not a promise: a call that finds the tool gone tells the model so, and the next Location looks again
-instead of trusting the earlier answer.
+The connector is released per account, and the account can change during a session. Being listed is therefore not
+a promise: a call that finds the tool gone tells the model so and drops the remembered yes, so the next Location
+to start looks again.
 
 ## Audio
 
@@ -95,9 +97,13 @@ Audio is requested only when the session's model declares audio input. Otherwise
 when the audio was asked for or implied, the result says that nothing said or heard in the video is known.
 This lets the tool serve sessions of any model that sees images.
 
-The core keeps only the newest audio pieces of a conversation in each request and replaces older ones with a
-note. A long video's audio is therefore never all audible at once: the description tells the model to write down
-what a page says before asking for the next one.
+The core keeps only the newest audio pieces of a conversation in each request (once there are more than four, the
+two newest) and replaces older ones with a note. A video with more than about 40 seconds of audio is therefore
+never all audible at once. The description tells the model to write what a result's audio says before the next
+call and to answer from those notes. Measured on 18/12/2026 with a 50-second video of five spoken sentences and
+GPT-6.3 Astra at low effort, once each: without that sentence the model paged through the video, lost the first
+sentences and asked for the same audio again, 12 calls and 148 thousand input tokens for a correct answer; with it,
+5 calls and 55 thousand. The limit itself is the core's and was left as it is.
 
 ## Failures
 
@@ -119,9 +125,23 @@ as the last row; a removed tool as the third.
 Hearing depends on the model's declared input: a model whose configuration lists `audio` gets the audio of a
 video and can also receive audio attachments. No other setting exists.
 
+## Verifying with real models
+
+A script in this package runs the whole path against the real proxy: it starts a server from the checkout with a
+temporary home, database and configuration and nothing of production, sends a prompt with an audio attachment and
+prompts naming a video's path (without Code Mode, with it, and with a model that only sees), and prints what each
+model answered, the tool calls, the part types of the last request and the tokens. It needs an audio file and a
+video file whose contents the reader knows, and stops after a set number of model requests. It reads no credential:
+the proxy does not authenticate its clients.
+
+```sh
+bun script/e2e-video.ts --audio <file> --video <file> --audio-says <words> --video-says <words>
+```
+
 ## Not verified
 
 - Videos near the 512 MB limit, and how long the connector takes on a long one.
 - The exact refusal for a file that expired or belongs to another account; the tool treats every refusal of a
   reused pointer the same way.
 - Accounts without the connector.
+- More than one measurement of the long-audio case, other models and higher reasoning efforts.
