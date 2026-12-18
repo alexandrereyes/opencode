@@ -31,6 +31,8 @@ const args = parseArgs({
     model: { type: "string", default: "gpt-6.3-astra" },
     "deaf-model": { type: "string", default: "gpt-6.1-terra" },
     only: { type: "string", default: "audio,direct,codemode,deaf" },
+    /** What is asked about the video; the default asks for what is shown, when it changes and what is said. */
+    question: { type: "string" },
     "audio-says": { type: "string", default: "" },
     "video-says": { type: "string", default: "" },
     /** Model requests after which the run stops, so a loop cannot spend the subscription. */
@@ -249,6 +251,7 @@ type Scenario = {
   readonly says: string[]
 }
 const question =
+  args.values.question ??
   "Descreva o que aparece no vídeo, dizendo em que segundo a imagem muda, e transcreva palavra por palavra o que é dito nele."
 const words = (value: string) => value.split(",").flatMap((item) => (item.trim() ? [item.trim().toLowerCase()] : []))
 const scenarios: Scenario[] = [

@@ -97,13 +97,41 @@ Audio is requested only when the session's model declares audio input. Otherwise
 when the audio was asked for or implied, the result says that nothing said or heard in the video is known.
 This lets the tool serve sessions of any model that sees images.
 
-The core keeps only the newest audio pieces of a conversation in each request (once there are more than four, the
-two newest) and replaces older ones with a note. A video with more than about 40 seconds of audio is therefore
-never all audible at once. The description tells the model to write what a result's audio says before the next
-call and to answer from those notes. Measured on 18/12/2026 with a 50-second video of five spoken sentences and
-GPT-6.3 Astra at low effort, once each: without that sentence the model paged through the video, lost the first
-sentences and asked for the same audio again, 12 calls and 148 thousand input tokens for a correct answer; with it,
-5 calls and 55 thousand. The limit itself is the core's and was left as it is.
+The core keeps only the newest audio items of a conversation in each request: once there are more than four, the
+two newest stay and the older ones become a note. The connector sends audio in pieces of 10 seconds, so as it comes
+a conversation never holds more than 40 seconds of audible audio. Changing that limit would mean customizing the
+core, which was ruled out. Two things in the plugin work within it:
+
+- **A page's audio is handed on as one piece.** Pieces of the same page that follow each other without a gap and
+  share the format (sample format, channels, rate and depth) are joined into one audio, in the first one's place,
+  under a range that says what it covers; frames between them stay where they are. A piece that does not follow
+  the previous one, has another format, or is not a WAV with a readable range is passed on as it came. The
+  connector's pieces are 16-bit mono PCM at 24 kHz, which joins without re-encoding.
+- **The description tells the model** that a page carries more audio the fewer frames come with it, and to write
+  what a result's audio says before the next call and answer from those notes.
+
+How much is audible at once follows from what a page carries (observed on 18/12/2026):
+
+| What the model asks for | Audio per page | Audible at once | After one page more |
+| --- | --- | --- | --- |
+| Audio alone, or with sparse frames (about one every 2.5 seconds or fewer) | 30 s | up to 120 s | the last 60 s |
+| Audio with one frame per second, the default | 10 s | up to 40 s | the last 20 s |
+
+Beyond those lengths the model depends on its notes. Audio from other videos and audio attachments of the same
+conversation count toward the same four items.
+
+Measured with a 50-second video of five spoken sentences and GPT-6.3 Astra at low effort, once each:
+
+| Run | Calls | Input tokens | Result |
+| --- | --- | --- | --- |
+| Asked for images and speech, before the note-taking sentence | 12 | 148 thousand | Correct, after asking for the same audio again and again |
+| Same question, with the sentence | 5 | 55 thousand | Correct, from notes; one frame per second, so one 10-second piece per page |
+| Same question, with the sentence and the joining | 5 | 55 thousand | Same: nothing to join in pages of one piece |
+| Asked for the speech only, with both | 2 | 23 thousand | Correct; two joined audios, 0–30 s and 30–50 s, both audible in the last request |
+
+So the joining pays when the model asks for audio alone, and the notes carry the case where it asks for audio
+together with dense frames. Whether the sentence about frames is what makes the model ask for audio alone was not
+isolated.
 
 ## Failures
 
@@ -144,4 +172,5 @@ bun script/e2e-video.ts --audio <file> --video <file> --audio-says <words> --vid
 - The exact refusal for a file that expired or belongs to another account; the tool treats every refusal of a
   reused pointer the same way.
 - Accounts without the connector.
-- More than one measurement of the long-audio case, other models and higher reasoning efforts.
+- More than one measurement of each long-audio case, other models and higher reasoning efforts, and videos whose
+  audio is longer than two minutes.
