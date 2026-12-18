@@ -18,6 +18,7 @@ import { registerPreferences } from "./preferences/index.js"
 import { registerChats } from "./chats/index.js"
 import { registerRequests } from "./requests/index.js"
 import { registerCodexSearch } from "./codex-search/index.js"
+import { registerVideo } from "./video/index.js"
 import { registerTranscript } from "./transcript/index.js"
 import { registerMaster } from "./master/index.js"
 import { registerVoice } from "./voice/index.js"
@@ -50,6 +51,7 @@ export default Plugin.define({
       yield* registerSubscriptions(ctx)
       yield* registerProxySessions(ctx)
       yield* registerCodexSearch(ctx)
+      yield* registerVideo(ctx)
       yield* registerSessions(ctx)
       yield* registerSnippets(ctx)
       yield* registerWorktrees(ctx)
