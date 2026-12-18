@@ -6,9 +6,10 @@ description: Use when the user asks to update, deploy, activate, check, roll bac
 # Update Custom App
 
 Use this skill for the installed macOS custom OpenCode instance built from the
-`custom` branch of `~/Dev/opencode2`. Backend, embedded web app (upstream's
-`packages/app`), custom plugin, and TUI must always come from the same immutable
-release commit.
+`custom` branch of `~/Dev/opencode2`. Backend, custom plugin, and TUI must always
+come from the same immutable release commit. The web UI is upstream's Rune Web
+bundle since upstream 2.6, which the release does not build: every preparation
+names it (see "Web UI" below).
 
 ## Routine Update
 
@@ -26,6 +27,14 @@ independently replace frontend, backend, plugin, TUI, or files inside a release.
 Activating a release briefly interrupts the installed instance. Do not execute the
 update or restart the app/server unless the user explicitly asks the agent to perform
 that operational action. When the user only asks how to update, return the command.
+
+### Web UI
+
+`custom:prepare` and `custom:update` stop before building unless the environment
+names the release's web UI: a prebuilt Rune Web bundle or none. The two settings
+and what each one gives up are in `docs/custom-macos.md`, "Web app". Which one
+production uses is the owner's decision: ask before choosing, and do not pick one
+to get past the error.
 
 ### Installation notes
 

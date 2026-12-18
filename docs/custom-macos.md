@@ -42,8 +42,10 @@ the Bun that runs preparation, the upstream build scripts refuse an older one, a
 stops before building when `bun --version` does not satisfy it. The first `bun` on the server's
 `PATH` is the runtime's private `<runtime>/bin/bun`, so agent-run updates use that one. Preparation
 uses `git archive HEAD`, installs frozen dependencies in the snapshot, typechecks
-CLI/TUI, the upstream web app (`packages/app`) and plugin-app-custom, builds the plugin and
-compiles the CLI with upstream's embedded web app, unchanged. CLI `--version` and `--help`
+CLI/TUI and plugin-app-custom, builds the plugin and compiles the CLI. The web UI is chosen by
+the operator (see "Web app"): `OPENCODE_WEB_DIR=<absolute path of a Rune Web bundle>` embeds
+upstream's web app unchanged, `OPENCODE_CUSTOM_WEB=none` builds a release without it, and with
+neither set preparation stops before building. CLI `--version` and `--help`
 are checked with isolated XDG directories. Before publication, `custom-parser-smoke.ts` checks
 the compiled binary's rejection of an inherited `--server` on unsupported commands, version
 actions triggered by `--version=false` / `--no-version`, `--` operand handling, and help actions.
@@ -103,7 +105,7 @@ dependencies exist only under `builds/prepare-*` while building and are removed 
 successful publication. Neither source nor node_modules ships in a release. Artifact
 hashes are verified before activation and reuse. Failed build directories are retained
 for diagnosis and can be removed manually. The binary serves its embedded web app
-(upstream's `packages/app`) with `opencode serve`; there is no production source server or second Bun executable.
+(upstream's Rune Web bundle, when the release has one) with `opencode serve`; there is no production source server or second Bun executable.
 Its compiled version is the health version; no environment variable substitutes a commit.
 
 ### macOS privacy permissions
@@ -646,9 +648,9 @@ The default is `http://127.0.0.1:4177`, tmux session `custom-sandbox-4177`, and
 `<os.tmpdir()>/opencode/custom-sandbox-4177` (canonicalized on macOS). Override with
 `--port` and `--home`; ports 4096, 4178 and 4179 (production's hub) are always refused. The sandbox's watch gateway listens on
 `--watch-port` (default `0`, any free port, logged as `Watch gateway listening`); 4192, production's, is refused. Dependencies must already
-be installed. `up` builds the plugin and upstream's web app (`packages/app`), removes `dist/sw.js`
-so the sandbox origin installs no service worker (upstream always registers `/sw.js` in production
-builds, so the console reports the failed registration), starts `custom-server.ts`, and waits for authenticated `/api/info`. An already
+be installed. `up` builds the plugin, starts `custom-server.ts`, and waits for authenticated `/api/info`. The sandbox
+serves a web UI only when a Rune Web bundle was already built (`packages/desktop/target/web`, or `OPENCODE_WEB_DIR`);
+otherwise it answers the API, which is what the native apps use. An already
 healthy owned sandbox is left untouched; use `down` then `up` to rebuild changed source.
 
 The sandbox loads the plugin's `tsc` output (`packages/plugin-app-custom/dist`), unlike the release,
@@ -718,11 +720,25 @@ release config generator as production, but is not a production release.
 
 ## Web app
 
-The custom clients are the native iOS and Mac apps of the MyAgents repository (`~/Dev/MyAgents`). The release embeds
-upstream's web app (`packages/app`) unchanged, so the browser at `http://127.0.0.1:4096` and
-`https://mac.alexandrem.com.br` shows the standard OpenCode web UI against the custom backend. It is
-kept for occasional browser access and has none of the custom client features (archive, snippets,
-chat quotes, Sessão mestra, LLM proxy panels, custom themes and so on); those live in the native apps.
+The custom clients are the native iOS and Mac apps of the MyAgents repository (`~/Dev/MyAgents`). A release that
+embeds upstream's web app, unchanged, shows the standard OpenCode web UI against the custom backend in the browser at
+`http://127.0.0.1:4096` and `https://mac.alexandrem.com.br`. It is kept for occasional browser access and has none of
+the custom client features (archive, snippets, chat quotes, Sessão mestra, LLM proxy panels, custom themes and so on);
+those live in the native apps.
+
+Since upstream 2.6 that web app is Rune Web: upstream deleted `packages/app` and the server now serves a WebAssembly
+and WebGPU bundle compiled from `packages/desktop` with a Rust toolchain (`cd packages/desktop && pwsh
+scripts/web.ps1 -NoServe` writes `target/web`; it needs the `wasm32-unknown-unknown` target and `wasm-bindgen-cli`).
+`custom:prepare` does not build it. The operator chooses for each preparation:
+
+- `OPENCODE_WEB_DIR=<absolute path>`: embed that prebuilt bundle. The path must stay readable while the release
+  builds; the bundle is not rebuilt or checked against the release commit.
+- `OPENCODE_CUSTOM_WEB=none`: a release without the web UI. The API, the native apps and the TUI are unaffected; a
+  browser at 4096 gets `404` for the page.
+
+With neither set, preparation stops before building, so a release never loses the web UI unnoticed. Open decision
+(2026-12-18, with the 2.6.3 integration): which of the two production uses, and, for the first, where the bundle is
+built.
 
 The custom web app (`packages/app-custom`, `packages/ui-custom`, `packages/session-ui-custom`) was
 removed on 2026-10-29. It remains in Git history at the tag `web-custom-final`, which the native apps'

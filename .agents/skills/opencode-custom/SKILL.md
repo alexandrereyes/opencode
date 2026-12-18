@@ -27,7 +27,7 @@ Transformar o pedido em uma feature do fork pessoal, validar e publicar seguindo
 | Operação da instalação | `bun run custom:{prepare,update,activate,status,rollback,prune}` no checkout de atualização |
 | Backend de produção | `http://127.0.0.1:4178`, job `local.opencode.custom-manual` |
 | Apps principais | iOS e Mac nativos do repositório MyAgents (`~/Dev/MyAgents`, `github.com/alexandrereyes/MyAgents`), em `http://opencode2-mac.alexandrem.com.br` |
-| Web (só para emergência) | `http://127.0.0.1:4096` e `https://mac.alexandrem.com.br`: proxy autenticado para 4178 (job `com.alexandrem.opencode2-ui`), que serve o app web **padrão do upstream** (`packages/app`) |
+| Web (só para emergência) | `http://127.0.0.1:4096` e `https://mac.alexandrem.com.br`: proxy autenticado para 4178 (job `com.alexandrem.opencode2-ui`), que serve o app web **padrão do upstream** (Rune Web, desde o upstream 2.6) quando o release o embute |
 | TUI | `opencode2`, launcher estável que usa o release `current` com `--server http://127.0.0.1:4178` |
 | Dev efêmero, sob demanda | `http://127.0.0.1:4177` — nunca serviço permanente |
 | Documentação operacional | `docs/custom-macos.md` e a skill `update-custom-app` |
@@ -40,7 +40,7 @@ Esses caminhos são pontos de partida, não garantias de estado. Confira Git, ma
 2. Leia `AGENTS.md` da raiz e dos pacotes envolvidos. Os apps iOS e Mac ficam no repositório MyAgents (`~/Dev/MyAgents`): mudanças neles são feitas lá, seguindo o `AGENTS.md` e o `README.md` de lá. Para código Effect, `effect`; para execução/debug do servidor, `opencode-dev`.
 3. Inspecione `git status` e `git remote -v` no checkout existente. Preserve alterações e arquivos não rastreados de outras tarefas.
 4. Leia a versão atual de `docs/custom-macos.md` no fork. Confirme os comandos `custom:*` por código (`packages/cli/script/custom-release.ts`) e documentação antes de executá-los.
-5. Diferencie **apps iOS/Mac**, app web, desktop e TUI. Não há mais app web custom: o web servido é o `packages/app` do upstream, sem alterações, e features de interface custom vão para os apps nativos. Para menções de apps Mac, consulte o MCP realmente configurado, seus métodos e retornos atuais; não presuma o antigo `codex-computer-use` ou formato de `list_apps`.
+5. Diferencie **apps iOS/Mac**, app web, desktop e TUI. Não há mais app web custom: o web que um release pode embutir é o do upstream (Rune Web, compilado de `packages/desktop` desde o upstream 2.6), sem alterações, e features de interface custom vão para os apps nativos. Para menções de apps Mac, consulte o MCP realmente configurado, seus métodos e retornos atuais; não presuma o antigo `codex-computer-use` ou formato de `list_apps`.
 6. Se o trabalho integrar uma revisão upstream em `custom`, aplicar um PR/commit upstream antes da baseline integrada ou adaptar/portar uma mudança upstream, leia `docs/upstream-overrides.md` na base usada antes de alterar código. Ele diz o que `custom` já carrega de upstream e quando reconciliar.
 
 ## 2. Criar a feature
@@ -55,7 +55,7 @@ Todas as features pessoais partem de **`origin/custom`**, não de `beta`, `dev`,
 ## 3. Implementar
 
 - Prefira pontos de extensão existentes quando reduzirem o trabalho de manutenção. Alterações diretas no backend são permitidas quando necessárias.
-- Preserve a estrutura do monorepo. Backend: `packages/core`, `server`, `protocol`, `schema`; plugin custom: `packages/plugin-app-custom`; cliente: `packages/client`. Os apps iOS e Mac não voltam para este repositório. `packages/app`, `ui`, `session-ui`, `gui-plugins` e `stories` permanecem idênticos à baseline upstream. O antigo web custom (`app-custom`, `ui-custom`, `session-ui-custom`) só existe na tag `web-custom-final`.
+- Preserve a estrutura do monorepo. Backend: `packages/core`, `server`, `protocol`, `schema`; plugin custom: `packages/plugin-app-custom`; cliente: `packages/client`. Os apps iOS e Mac não voltam para este repositório. `packages/ui` e `packages/desktop` permanecem idênticos à baseline upstream (`packages/app`, `session-ui`, `gui-plugins` e `stories` deixaram de existir no upstream 2.6). O antigo web custom (`app-custom`, `ui-custom`, `session-ui-custom`) só existe na tag `web-custom-final`.
 - Mudou Protocol ou Server HttpApi público? Execute `bun run generate` em `packages/client`; nunca edite arquivos gerados manualmente.
 - Faça mudanças focadas, sem refatorações extensas não necessárias à feature.
 - Mudanças no fluxo de release (`packages/cli/script/custom-*.ts`, launchers, config gerada) ficam no fork e são documentadas em `docs/custom-macos.md`.
@@ -74,7 +74,7 @@ Todas as features pessoais partem de **`origin/custom`**, não de `beta`, `dev`,
 
 ### Ambiente pronto para testar
 
-- Prepare a instância isolada a partir da worktree com `bun packages/cli/script/custom-sandbox.ts up` (dependências já instaladas). O script constrói o plugin e o web padrão (`packages/app`) sem service worker, descobre `manual.json`/`environment.sh`, copia configuração privada e somente a tabela `credential` por conexão SQLite somente leitura após migrar o banco novo. Use `status` para consultar e `down` para encerrar apenas a sessão tmux que ele criou. Padrão: porta 4177 e `<os.tmpdir()>/opencode/custom-sandbox-4177`; `--port`/`--home` mudam o alvo, mas 4096 e 4178 são proibidas. Veja "Isolated source development" em `docs/custom-macos.md`.
+- Prepare a instância isolada a partir da worktree com `bun packages/cli/script/custom-sandbox.ts up` (dependências já instaladas). O script constrói o plugin (o web só é servido se já houver um bundle Rune Web construído; veja "Web app" em `docs/custom-macos.md`), descobre `manual.json`/`environment.sh`, copia configuração privada e somente a tabela `credential` por conexão SQLite somente leitura após migrar o banco novo. Use `status` para consultar e `down` para encerrar apenas a sessão tmux que ele criou. Padrão: porta 4177 e `<os.tmpdir()>/opencode/custom-sandbox-4177`; `--port`/`--home` mudam o alvo, mas 4096 e 4178 são proibidas. Veja "Isolated source development" em `docs/custom-macos.md`.
 - Antes de convidar Alexandre a testar, prepare a 4177 com os mesmos providers, modelos, MCPs e configurações efetivas da instalação principal. O usuário não deve precisar configurar tudo novamente a cada teste.
 - Descubra as fontes atuais, respeitando overrides de ambiente e JSON/JSONC. O caminho global usual é `~/.config/opencode/opencode.json` (ou `.jsonc`). Preserve os ajustes da feature e aplique apenas as diferenças necessárias ao isolamento do teste.
 - Configuração e autenticação são distintas. Na V2, credenciais/conexões são persistidas no banco; `~/.local/share/opencode/auth.json` é uma fonte legada e não garante autenticação atual. Inspecione o mecanismo vigente antes de transportar credenciais.
@@ -84,7 +84,7 @@ Todas as features pessoais partem de **`origin/custom`**, não de `beta`, `dev`,
 
 ### Correções sucessivas e cache da UI
 
-- O ambiente 4177 deve servir a versão recém-construída sem service worker/PWA ativo. O `packages/app` do upstream sempre registra `/sw.js` em build de produção; o `custom-sandbox.ts` apaga esse arquivo do `dist`, e o registro falha (o console mostra o erro de MIME). Confirme o comportamento real. Não altere a política de cache da produção 4096 para resolver um problema do dev.
+- O ambiente 4177 deve servir a versão recém-construída sem service worker/PWA ativo. Confirme o comportamento real no navegador: o web do upstream mudou para o Rune Web no 2.6 e o que ele registra não foi conferido. Não altere a política de cache da produção 4096 para resolver um problema do dev.
 - Para um navegador que já acessou a 4177, remova registros antigos de service worker e caches da aplicação somente na origem exata de teste. `localhost:4177` e `127.0.0.1:4177` são origens diferentes: use uma URL consistente e confira a origem antes de limpar. Preserve cookies, localStorage, IndexedDB e autenticação; não use limpeza global de dados do navegador.
 - Impedir registros novos não desativa um SW que já controla a aba. Após remover o registro, faça a navegação/reabertura necessária e confirme que `navigator.serviceWorker.controller` é nulo e que nenhum registro da aplicação voltou. Headers `no-cache` ou um simples reload não bastam como evidência.
 - Após cada correção solicitada, reconstrua/atualize o bundle servido a partir do código corrigido, atualize o processo dev quando necessário e valide novamente pelo `browse` antes de pedir novo teste. Respeite as instruções do repositório sobre ciclo de vida dos processos; nunca reinicie o servidor que hospeda a conversa.
@@ -122,7 +122,7 @@ Antes de integrar uma revisão upstream, reconcilie cada entrada aberta (`active
 
 - Merge sem conflito ou ancestralidade não provam equivalência. O Git pode manter a cópia local e a versão upstream lado a lado; cherry-pick, patch e squash geram SHAs diferentes; o PR pode ter mudado depois da revisão registrada. Compare a mudança upstream final com o código local em comportamento, API, schema/migrations e testes.
 - Decida explicitamente: remover o override que ficou redundante no mesmo caminho/serviço em que upstream agora fornece a mudança, manter só a adaptação mínima documentada, reescrever ou descartar quando upstream fechou ou divergiu.
-- Na UI web não há porte a reconciliar: integrar upstream atualiza `packages/app`, `ui` e `session-ui`, e é esse web que o backend custom serve.
+- Na UI web não há porte a reconciliar: integrar upstream atualiza o web do upstream (`packages/desktop` e `packages/ui`), e é esse web que um release pode embutir.
 - Marque a entrada como `resolved` e mova-a para as resolvidas, com o resultado, somente quando a decisão estiver aplicada e não restar acompanhamento upstream. Adaptação que ainda depende de upstream continua `active` ou `reconcile`, com os campos atualizados; isso não bloqueia a integração nem updates.
 
 ## 6. Entrega e instalação
@@ -131,7 +131,7 @@ Antes de integrar uma revisão upstream, reconcilie cada entrada aberta (`active
 
 - A instalação é manual e sempre a partir de `custom`: `cd ~/Dev/opencode2 && git pull --ff-only origin custom && bun run custom:update`. Siga a skill `update-custom-app`, inclusive a checagem de `docs/upstream-overrides.md` e a execução em `tmux` quando o agente fizer a atualização.
 - Não há sync automático nem updater periódico; nada consulta o Git ou agenda instalações (`docs/custom-macos.md`).
-- `custom:update` prepara um release imutável (backend, web padrão `packages/app`, plugin e TUI do mesmo commit) e o ativa, com interrupção breve do serviço que hospeda a conversa. Só execute quando Alexandre pedir explicitamente; caso contrário, entregue o comando.
+- `custom:update` prepara um release imutável (backend, plugin e TUI do mesmo commit; o web é escolhido a cada preparação, veja "Web app" em `docs/custom-macos.md`) e o ativa, com interrupção breve do serviço que hospeda a conversa. Só execute quando Alexandre pedir explicitamente; caso contrário, entregue o comando.
 - A preparação (`custom:prepare`) é segura durante o uso. A ativação reinicia `local.opencode.custom-manual` preservando banco, config e senha; não mate processos nem reinicie o serviço por fora dos comandos `custom:*`.
 - Confirme com `bun run custom:status`: `current` e `prepared` iguais ao commit esperado, `running` = `0.0.0-custom.<sha>` e `health: ready`. TUIs abertas continuam na versão antiga até serem reabertas com `opencode2`.
 - Falha de ativação não faz downgrade automático; siga `docs/custom-macos.md` para correção ou `custom:rollback --database-compatible`.

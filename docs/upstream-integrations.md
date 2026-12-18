@@ -34,7 +34,7 @@ resolved as dropped.
 ## Customizations in upstream code
 
 Every custom change that remains in upstream-owned packages after the plugin offload of 2026-10-30 (branch
-`plugin-offload` from `2bf5bb098`), against the integrated upstream revision `0059964677` (2.4.4). Each was kept because
+`plugin-offload` from `2bf5bb098`), against the integrated upstream revision `8ab0a0bf70` (2.6.3). Each was kept because
 the custom plugin (`packages/plugin-app-custom`) cannot provide it through upstream's plugin API without losing behavior
 or guarantees; the plugin never calls the server's own HTTP API as a workaround.
 
@@ -45,7 +45,10 @@ Measured with `git diff --numstat --diff-filter=M 79349e840 HEAD` at the offload
 the later customizations listed below; against `de291ab7b` after the 2026-11-22 integration, without the
 `packages/cli/{script,test}/custom-` files: 32 files, +567, −26 and 56 files, +1057, −44; against `0059964677` after
 the 2026-12-04 integration: 35 files, +607, −33 and 63 files, +1201, −61, down from 38 files, +614, −46 and 70 files,
-+1164, −64 against `de291ab7b` just before it, mostly because the measured context fix left):
++1164, −64 against `de291ab7b` just before it, mostly because the measured context fix left; against `8ab0a0bf70` after
+the 2026-12-18 integration: 36 files, +586, −30 and 68 files, +1171, −56. The five files more are
+`packages/plugin/src/message.ts`, which upstream now also has, the two regenerated Rust client files and two new
+upstream test files adapted below):
 
 - `packages/{core,server,protocol,schema,plugin,client,tui}/src`, `packages/cli/src` and `packages/cli/script`: **43 →
   23 modified files, +698 → +442 lines, −30 → −19 lines**.
@@ -106,9 +109,10 @@ Antigravity's ACP bridge uses direct MCP tools. File: `packages/core/src/session
 `packages/core/test/session-runner.test.ts`; hook declared in `packages/plugin/src/{effect,promise}/session.ts`.
 `context.ts` triggers the provider-scoped `experimental.tool.mode` hook, in the Effect and Promise session APIs, with
 the model upstream selects for the request. When a plugin answers `direct`, it layers an `execute` deny over the tool
-policy, so the tool snapshot, full Code Mode and the MCP guidance follow it, and it leaves out the Code Mode
-instruction sources (`CodeModeInstructions` and `CodeModeAgents.instructions`): a direct-tool session must not receive
-instructions to call `execute`. The worktree hint needs no adaptation since 2.4.4: upstream's
+policy, so the tool snapshot, full Code Mode (and with it upstream's Code Mode REPL, since 2.6.3) and the MCP guidance
+follow it, and it leaves out the Code Mode instruction sources (`CodeModeInstructions` and
+`CodeModeAgents.instructions`): a direct-tool session must not receive instructions to call `execute`. Upstream's
+subagent depth limit (2.6.3) still reads the unmodified policy. The worktree hint needs no adaptation since 2.4.4: upstream's
 `packages/core/src/tool/plugin/opencode.ts` picks it from the tools present in the request. Retire this adaptation
 when upstream supports provider-scoped tool discovery.
 
@@ -121,11 +125,13 @@ context has no equivalent for any of them; each is an upstream proposal candidat
 
 - `session.active` and `session.view`: upstream's HTTP operations of the same name, exposed to plugins. Consumers:
   `sessions` (inventory, `mark_read`), `live-activity` tracker, `watch` delegation, `voice`.
-- `session.form.reply` and `permission.reply`, resolved in the session's Location (upstream's `permission.reply` looks
-  in the plugin's own Location, so a request of another Location is not found). Consumers: `sessions` `answer`,
-  `watch` replies.
+- `permission.reply`, resolved in the session's Location (upstream's `permission.reply` looks in the plugin's own
+  Location, so a request of another Location is not found). Consumers: `sessions` `answer`, `watch` replies. The custom
+  `session.form.reply` left with 2.6.3: upstream's plugin context now has `session.form` (`list`, `create`, `get`,
+  `reply`, `cancel`), resolved in the session's Location with the same ownership check, and the plugin uses its
+  `reply`.
 - `message.list`, with `MessagePage.Cursor` in `packages/schema/src/session-message-page.ts` (re-exported as
-  `@opencode/plugin/message`, tested by `schema/test/session-message-page.test.ts`): paged transcripts with the server's
+  `@opencode/plugin/message`, a module upstream also has since 2.6.3 for its hook `Message` type; tested by `schema/test/session-message-page.test.ts`): paged transcripts with the server's
   cursor encoding (`plugin-app-custom/test/server-message-cursor.test.ts`). Core cannot import the plugin, so the cursor
   stays shared in Schema while `message.list` is in Core. Consumers: `sessions` (`read`, `status`, `search`),
   `transcript`, `voice`, `watch` delegation, `live-activity`.
@@ -149,12 +155,12 @@ context has no equivalent for any of them; each is an upstream proposal candidat
 - `experimental.generate.textStream`, with `Generate.textStream` in `packages/core/src/generate.ts` (the model
   resolution of `text` shared as `chatModel`; tests in `core/test/generate.test.ts`, stubs in
   `core/test/{tool-image-generate,tool-media-target-environment,tool-video-generate,video-generation}.test.ts`,
-  `server/test/{generate,schema-error,video-generate}.test.ts`
+  `server/test/{generate,schema-error,video-generate,video-restart}.test.ts`
   and the test hosts): the stateless `text` generation as its deltas arrive,
   in process only (no HTTP route or Client type), not retried, a failed stream failing as
   `ProviderRequestError` (upstream removed the `provider-error` event in #60812; provider failures fail the stream). The
-  plugin context's `experimental.generate` is upstream's `Omit<ExperimentalGenerateApi, "video">` (video jobs are
-  server-only, #64140) plus `textStream`. Upstream's `generate.text` returns only at the end, so a plugin cannot tell a slow reply
+  plugin context's `experimental.generate` is upstream's `Omit<ExperimentalGenerateApi, "video" | "speech">` (video
+  jobs and streamed speech are server-only) plus `textStream`. Upstream's `generate.text` returns only at the end, so a plugin cannot tell a slow reply
   that keeps streaming from a stalled one. Consumer: `custom.dictation` (5 s inactivity limit,
   `packages/plugin-app-custom/docs/dictation-review.md`). Exit: upstream ships a streamed stateless generation.
 
@@ -233,7 +239,15 @@ Other customizations:
   creation-tick cancellation exactly once"). Five empty-inbox wakes of `core/test/subagent-report.test.ts` that stand
   in for a notified child use an explicit resume, as in `session-move.test.ts`; in production such a wake follows an
   admitted inbox item. #61880 (retries for `ENOTFOUND`/`EAI_AGAIN` for up to an hour) changes the retry policy, not this
-  terminal, and is not applied.
+  terminal, and is not applied. At `8ab0a0bf70` (2.6.3) `run-coordinator.ts` gains continued turns (`run` with
+  `continued`, passed to the drain), `activeNonStopping`, and a `run` that no longer joins an execution whose drains
+  already ended (#68568); `start`/`settle` are otherwise unchanged. `execution.ts` holds subagent reports behind
+  `subagent_join` (#71464) and settles subagent jobs when the terminal publication fails (#71245); the drain's entry
+  test is still `SessionInbox.boundary` with `SessionRunner.reach`. The first two tests still fail with upstream's two
+  files (a second drain after the failure; an empty wake drains), so the patch stays, reapplied on the new code; a
+  resume that joined a skipped wake passes `continued` on. Thirteen empty wakes of upstream's tests that stand in for a
+  notified child resume explicitly: twelve in `core/test/subagent-report.test.ts` (eleven in the ten cases that
+  failed, one in a case that asserts silence and would have passed without executing) and one in upstream's new `core/test/subagent-join-restart.test.ts`.
 - Private environment (2026-11-09, our own change, no upstream PR). Files: `packages/util/src/private-env.ts` (new,
   with `private-env.test.ts`), `packages/server/src/process.ts` (one `PrivateEnv.load()` at the top of
   `ServerProcess.start`), `packages/core/src/config/variable.ts` (`{env:NAME}`) and `packages/core/src/integration.ts`
@@ -249,13 +263,17 @@ Other customizations:
   `process.env`, so nothing changes without the variable. **Exit:** upstream offers a way to give the server secrets
   that its children do not inherit; until then, at each integration check that `{env:}` substitution and env-method
   connections still go through `variable.ts` and `integration.ts`, and that `ServerProcess.start` runs before the
-  first spawn.
+  first spawn. At 2.6.3 all three hold. The gateway provider plugins upstream added (Bifrost, Kong, LiteLLM, Portkey,
+  model discovery) read their own API-key variables straight from the process environment, outside `PrivateEnv`; none
+  is used here.
 - MCP OAuth for Google Workspace (2026-11-09, our own change, no upstream PR). Files: `packages/schema/src/mcp.ts`
   (`oauth.authorization_params`, a string map), `packages/core/src/mcp/oauth.ts`, `packages/core/src/mcp/pool.ts` (the
   pool key names `authorization_params`, as its `satisfies Record<keyof Mcp.OAuthConfig, …>` requires for every OAuth
   field), `core/test/mcp/oauth.test.ts` (the two custom cases, moved there when upstream reorganized the MCP tests in
   2.4.4 and deleted `core/test/mcp-oauth.test.ts`), and the generated `packages/protocol/openapi.json` and
-  `packages/client/src/promise/generated/types.ts`. **Why:** Google's
+  `packages/client/src/promise/generated/types.ts`, plus, since 2.6.3, the Rust client's
+  `packages/cli-rs/crates/api-types/src/types.rs` and `packages/cli-rs/crates/plugin/src/script/opencode-plugin.d.ts`,
+  which `bun run generate` in `packages/client` now also writes. **Why:** Google's
   remote Workspace MCP servers (`gmailmcp`, `drivemcp`, `docsmcp`, `sheetsmcp`, `calendarmcp`.googleapis.com) need
   two things upstream lacks. (1) Google issues a refresh token only when the authorization request carries
   `access_type=offline` (and `prompt=consent` to get one again); the SDK has no hook for extra parameters, so every
@@ -276,7 +294,10 @@ Other customizations:
   HTTP 401 (checked on `calendarmcp`, 2026-12-04), so without the local check the server would show as connected until
   its first call fails. The local check keeps it in `needs_auth` from the start, with no request and no catalog until
   the login; kept by decision on 2026-12-04. Exit for that half: accept upstream's behavior and drop the check and its
-  test.
+  test. **At 2.6.3 (`8ab0a0bf70`):** upstream changed `oauth.ts` for identities (#68709: a server with `identity` uses
+  that token and ends in `needs_auth` without one), a lazy MCP SDK import (#68629) and keeping the credential when a
+  proactive refresh is rejected (#67997). It still sends no `prompt=consent` and still lets a pre-registered client
+  without a credential connect anonymously, so both halves stay; the two custom tests pass.
 - Tests only: custom tests that drive plugin code through Core's fixtures stay in Core, because they need Core's test
   preload and HOME isolation: `core/test/tool-opencode-master-{ensure,ensure-bundle,model}.test.ts`,
   `core/test/tool-opencode-session-read.test.ts`, `core/test/plugin/app-mentions.test.ts`; host tests
@@ -342,6 +363,7 @@ packages/core/test/video-generation.test.ts
 packages/server/test/generate.test.ts
 packages/server/test/schema-error.test.ts
 packages/server/test/video-generate.test.ts
+packages/server/test/video-restart.test.ts
 # message.list cursor
 packages/schema/src/session-message-page.ts
 packages/schema/test/session-message-page.test.ts
@@ -365,6 +387,8 @@ packages/core/src/plugin/skill.ts
 packages/core/src/plugin/skill/opencode/api/skill.md
 packages/protocol/openapi.json
 packages/client/src/promise/generated/types.ts
+packages/cli-rs/crates/api-types/src/types.rs
+packages/cli-rs/crates/plugin/src/script/opencode-plugin.d.ts
 # Plugin.awaitActivation
 packages/server/src/handlers/mcp.ts
 packages/server/src/handlers/rpc.ts
@@ -381,6 +405,7 @@ packages/core/test/session-execution.test.ts
 packages/core/test/session-run-coordinator.test.ts
 packages/core/test/session-move.test.ts
 packages/core/test/subagent-report.test.ts
+packages/core/test/subagent-join-restart.test.ts
 # Private environment
 packages/util/src/private-env.ts
 packages/util/src/private-env.test.ts
@@ -454,6 +479,123 @@ The upstream-owned files that name the default branch (`AGENTS.md`,
 `services/update`) switch to `dev` with the first integration from `dev`. In the
 `AGENTS.md` conflict, keep the custom branch guidance and replace `v2` and
 `origin/v2` with `dev` and `upstream/dev`.
+
+## V2 integration — 2026-12-18
+
+### Baselines
+
+- Custom parent: `5babae2ee1`.
+- Integrated upstream: `8ab0a0bf705d6f956fe0c81061e9b3a2279f19f4` (`upstream/dev`, source of the published 2.6.3
+  `latest` release, `metadata.github.sha` on 2026-12-18; 6,657 commits after `0059964677`). The tag `v2.6.3`
+  (`af61279cc0`) is that commit plus the version bump. `253e2f46da`, `chore(release): v2.6.3 (#72391)`, is the bump
+  merged back into `dev` two hours later, 23 commits ahead (desktop, terminal and `packages/data` work the published
+  release does not contain); it is not the release source and is not integrated. `upstream/dev` was 78 commits ahead
+  (`dbcbf8dc36`) when the merge started.
+- Local integration branch: `merge-upstream-263`. Merge commit: `cb6c511b05`.
+- Runtime: Bun 1.4.4, unchanged.
+
+The upstream-owned `packages/ui`, `packages/tui`, `packages/sdk`, `packages/ai`, `packages/ai-rs` and
+`packages/desktop` trees match the integrated upstream revision exactly. Upstream deleted `packages/app`,
+`packages/session-ui`, `packages/gui-plugins` and `packages/stories`; they are gone here too. The 6,783 objects of the
+target that the `blob:none` clone lacked were fetched in one batch before merging.
+
+Why now: this range brings audio and video as model input (audio on OpenAI's Responses API, audio and video files in
+the Read tool, media type detection by content, the media budget of a model request, attachments in the blob store
+behind `media_blob`) and the GPT-6.3 Astra work (its system prompt, the `persistent` variant, a pooled WebSocket
+transport, async tools in `packages/ai`).
+
+### Integration points
+
+- Twenty-two conflicts. Unions: `package.json` (upstream's patches plus `@expo/serve-sim`), `bun.lock` (upstream's,
+  then `bun install`), `core/src/job.ts` (`backgrounded` beside upstream's `collect` and `deliver`),
+  `core/src/session.ts` and `core/src/session/store.ts` (`scan`), `core/src/plugin/host.ts`,
+  `plugin/src/{effect,promise}/session.ts`, `plugin/src/effect/plugin.ts`, `plugin/src/promise/adapter.ts`,
+  `core/test/plugin/{host,fixture}.ts`, and the `Generate` stubs of `core/test/{generate,tool-image-generate,
+  tool-media-target-environment,tool-video-generate,video-generation}.test.ts` (`textStream` beside upstream's `speech`
+  and `transcription`). `plugin/src/message.ts` was added on both sides: it carries upstream's hook `Message` type and
+  the custom `MessagePage` re-export.
+- Two customizations took upstream's side in the merge commit because upstream rewrote the code under them, and were
+  reapplied in follow-up commits of the same branch: Antigravity's direct tools on upstream's tool selection
+  (`a0f02d2225`, `core/src/session/context.ts`) and the idle wake check on upstream's coordinator
+  (`3528dac8a1`, `core/src/session/{run-coordinator,execution}.ts`, with `core/test/subagent-report.test.ts`;
+  the join restart case in `1ecaf949b4`). Their current shape and the
+  comparison with 2.6.3 are in "Remaining customizations" above.
+- Upstream's code replaces custom code in one place: the plugin context's `session.form.reply`. Upstream now has
+  `session.form` (`list`, `create`, `get`, `reply`, `cancel`), resolved in the session's Location with the same
+  ownership check, so the custom `reply` is removed from the host, both SDK surfaces and the adapter; the custom plugin
+  calls upstream's.
+- `Generate.textStream` merged cleanly beside upstream's `transcription` and `speech`; behavior is unchanged. The
+  direct-tools test follows upstream's new Code Mode catalog, which lists namespaces instead of tool paths. Custom
+  tests use upstream's `AIError.Network` (the reason classes moved under `AIError`) and add `blocks` to stubbed MCP
+  call results.
+- Clean merges in custom files, checked by reading upstream's change and the result: `core/src/generate.ts`,
+  `core/src/mcp/{oauth,pool}.ts`, `schema/src/mcp.ts`, `core/src/integration.ts`, `core/src/config/variable.ts`,
+  `server/src/process.ts` (`PrivateEnv.load()` still runs first), `server/src/handlers/{mcp,rpc,shell}.ts`,
+  `core/src/config/plugin/skill.ts` (unchanged upstream), `core/src/session/family.ts`, `AGENTS.md`.
+- Generated: `openapi.json`, the Client types and the Rust client's generated types differ from upstream only by
+  `slash` and `authorization_params`. `bun run generate` in `packages/client` now also writes the Rust client's files
+  under `packages/cli-rs` and runs `rustfmt`.
+- Web UI: upstream replaced `packages/app` with Rune Web, a WebAssembly and WebGPU bundle compiled from
+  `packages/desktop` with a Rust toolchain, and the CLI build embeds that bundle or needs `--skip-web-ui`.
+  `custom:prepare` no longer typechecks `packages/app` and does not build the bundle: the operator names the release's
+  web UI, and preparation stops before building when neither is set (`docs/custom-macos.md`, "Web app"). The sandbox
+  and the source server serve a bundle only when one was already built. Which web UI production uses is an open
+  decision of the owner; the root `AGENTS.md` "Web UI" section states the facts and that decision.
+- Server authentication (no upstream-owned file changed; the custom 4096 proxy follows the server): upstream no longer
+  expires session tokens (valid until the password changes), no longer signs anyone in by cookie, and opens a machine
+  file read to a signed ticket. The proxy accepts a session token whatever its timestamp and ignores cookies; it does
+  not open the machine file, machine link and browser tunnel routes without credentials, which the native apps do not
+  use.
+- Behavior that arrives with the merge and that the operator or the native apps may notice:
+  - Flags are on by default only in `local` and `dev` builds; the custom release's channel is `custom`, so
+    `media_blob`, `session_asset`, `subagent_join`, `full_codemode`, `mcp_apps` and `machines` stay off unless the
+    configuration turns them on.
+  - An automation's run reaches its session as a `synthetic` message with a `description` and
+    `metadata.source = "automation"`, no longer as a `user` message (#71388).
+  - Reading a message while its reply streams returns the text received so far instead of an empty part (#68097).
+  - The default subagent depth is 2. Automation endpoints gain `PATCH` and a manual run.
+  - Nine migrations, among them `artifact` (rows move out of `kv`), `session_media_blobs`, `session_asset`,
+    `env_secret`, `codemode_repl` and `automation_timeout`. Earlier releases read artifacts from `kv`, so a rollback
+    after activation is not database-compatible for artifacts: restore a backup taken before activation. The
+    production database was not inspected.
+
+### Validation
+
+- Root `bun run check` passes (lint with warnings only; typecheck of the 36 tasks); `check:generated` in
+  `packages/protocol` passes; `bun run generate` in `packages/client` leaves only the two Rust client files above
+  changed, which are committed; `bun run custom:upstream-check` passes against `8ab0a0bf70` (99 upstream-owned files
+  changed, all listed).
+- Suites per package on the Mac (macOS 27.2.1, Apple silicon), in a clean environment (`env -i` with an empty `HOME`,
+  `TMPDIR`, an empty `AZURE_CONFIG_DIR` and a minimal `PATH`): AI 2,784, Schema 110, Protocol 17, Client 295, Plugin
+  20, Util 226, SDK 61 and CLI 577 (9 skipped) pass with no failure.
+- Core, last of three full runs: 9,316 pass, 29 skipped, 13 failures, all `GitLabPlugin OAuth` cases that find local
+  port 8080 held by OrbStack; the file passes alone (16), and the same 13 fail in the full suite of the custom parent `5babae2ee1` in the same
+  environment (8,363 pass, 27 skipped). The first run also failed
+  `Worktree > refresh ignores existing directories that are no longer git checkouts`, whose test and source equal
+  upstream's and which passes alone three times out of three, and the join restart case fixed afterwards. In the
+  second run one of the three shards ended in a Bun segmentation fault (`bun.report/1.4.4/Mt138afee6…`) and reported
+  no totals; it did not repeat.
+- Server: 299 pass, 1 skipped, 1 failure, upstream's new `resumes a running video job in ServerProcess.start with the
+  route services` (`server/test/video-restart.test.ts`), which times out after attempting a request to
+  `opencode.ai/inference`. It fails the same way on an export of `8ab0a0bf70` with no custom code.
+- The custom plugin: 603 pass, 3 skipped, 6 failures in two of three runs, the same six as on the custom parent
+  `5babae2ee1` in the same environment: the headless Chrome case, three `playwright-cli sessions` cases, the attached
+  `playwright-cli` case and `a machine without xcrun has no simulators`. They depend on the Mac's own Chrome,
+  Playwright sessions and simulators. In the first run `serves one persistent snippet catalog across Locations` also
+  hit its 5 s timeout; alone it passes three times out of three, in 1.3 to 1.9 s (1.2 s inside the parent's suite).
+- The exit-condition tests of "A wake with nothing to promote" were run against upstream's `run-coordinator.ts` and
+  `execution.ts` before reapplying the patch: both still fail. The direct-tools case fails without the reapplied
+  `context.ts`.
+- Build as `custom:prepare` does, by hand into a temporary directory with isolated `HOME` and XDG directories, from
+  `1ecaf949b4`: `git archive`, frozen install, typecheck of CLI and the custom plugin, plugin build, `script/build.ts
+  --single --skip-install --skip-web-ui` with the `custom` channel, `--version`, `--help`, `custom-parser-smoke.ts`
+  and the bundled `custom-plugin.ts`. The binary, without the custom plugin, served `/api/info`, `/api/project`,
+  `/api/skill` (with `slash` from frontmatter), `/api/mcp` and `/api/experimental/flag` (every listed flag off) with
+  200 on a free loopback port, its own database and configuration; no credentials answers 401 and `/` answers 404.
+- Not done: `custom:prepare` itself (it requires the `custom` branch), the macOS bundle and signing, and
+  `custom-smoke.ts`; a Rune Web build and a release that embeds it; the release binary with the custom plugin loaded,
+  and a sandbox check with the native apps; a real audio request through `llm-proxy`; the native-app check of the MCP
+  exit condition in `docs/upstream-overrides.md`; the Windows and Linux legs.
 
 ## V2 integration — 2026-12-04
 
