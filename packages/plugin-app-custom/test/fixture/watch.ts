@@ -241,7 +241,7 @@ export const offerSDP = [
 
 /** A fake llm-proxy: leases, call creation and their counts. */
 export function proxy() {
-  const log: { method: string; path: string; body?: unknown }[] = []
+  const log: { method: string; path: string; body?: unknown; voiceSession: string | null }[] = []
   const state = { renewStatus: 200, answer: answerSDP, createStatus: 201, createBody: undefined as string | undefined }
   const lease = (path: string, body: { generation: string }) =>
     Response.json({
@@ -259,7 +259,12 @@ export function proxy() {
         const url = new URL(request.url)
         const text = request.method === "DELETE" ? "" : await request.text()
         const body = text ? JSON.parse(text) : undefined
-        log.push({ method: request.method, path: url.pathname + url.search, body })
+        log.push({
+          method: request.method,
+          path: url.pathname + url.search,
+          body,
+          voiceSession: request.headers.get("voice-session-id"),
+        })
         if (url.pathname.startsWith("/_gpt-live/sessions/")) {
           if (request.method === "DELETE") return new Response(null, { status: 204 })
           if (request.method === "PUT" && state.renewStatus !== 200)

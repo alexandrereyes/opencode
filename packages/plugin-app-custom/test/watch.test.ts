@@ -378,10 +378,10 @@ it.effect("a call reserves the lease, creates the call with memory and attaches 
     expect(
       proxy.log.map((entry) => `${entry.method} ${entry.path.split("?")[0]?.replace(/[0-9a-f-]{36}/, "<id>")}`),
     ).toEqual(["POST /_gpt-live/sessions/<id>", "POST /backend-api/codex/realtime/calls"])
+    // No `model`: the service uses the subscription's default. The voice stays, as the proxy picks among accounts.
     expect(proxy.log[1]?.body).toEqual({
       sdp: offerSDP,
       session: {
-        model: "gpt-live-1-codex",
         instructions: server.voice.instructions,
         audio: { output: { voice: "viola" } },
         delegation: { type: "client" },
@@ -411,9 +411,13 @@ it.effect("a call reserves the lease, creates the call with memory and attaches 
         ],
       },
     })
+    // One lowercase UUID names the call on its creation and on its sideband; the lease reservation carries none.
+    const voiceSession = proxy.log[1]?.voiceSession
+    expect(voiceSession).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    expect(proxy.log[0]?.voiceSession).toBeNull()
     expect(sidebands.opened[0]).toMatchObject({
       url: "ws://llm-proxy.test/v1/live/rtc_test123",
-      headers: { "OpenAI-Alpha": "quicksilver=v2", originator: "a2a-chat" },
+      headers: { "OpenAI-Alpha": "quicksilver=v2", originator: "a2a-chat", "voice-session-id": voiceSession },
     })
     const socket = sidebands.opened[0]
     socket?.deliver({ type: "session.started" })
@@ -485,6 +489,7 @@ it.effect("a 5xx renewal is retried and an upstream error is reported without en
     yield* settled
     expect((yield* events()).ended).toBe(false)
     proxy.state.renewStatus = 200
+    sidebands.opened[0]?.deliver({ type: "session.started" })
     sidebands.opened[0]?.deliver({ type: "error", error: { type: "invalid_request_error", code: "unknown_event" } })
     yield* settled
     const page = yield* events()
@@ -495,6 +500,24 @@ it.effect("a 5xx renewal is retried and an upstream error is reported without en
     yield* settled
     expect((yield* events()).ended).toBe(false)
     expect(proxy.log.filter((entry) => entry.method === "PUT")).toHaveLength(2)
+  }).pipe(Effect.map(() => undefined)),
+)
+
+it.effect("an upstream error before session.started is the service refusing the session: the call ends at once", () =>
+  Effect.gen(function* () {
+    const { proxy, sidebands, json } = yield* setup()
+    const created = yield* json("POST", "/voice/calls", { sdp: offerSDP })
+    // As on 18/12: the creation answered 201 and the refusal came on the events channel.
+    sidebands.opened[0]?.deliver({ type: "error", error: { type: "forbidden", message: "Session access denied." } })
+    yield* settled
+    const page = yield* json("GET", `/voice/calls/${created.callID}/events?after=0`)
+    expect(page.ended).toBe(true)
+    expect(page.events.slice(-2)).toMatchObject([
+      { type: "error", code: "voice_error" },
+      { status: "ended", reason: "session_refused" },
+    ])
+    expect(proxy.log.at(-1)).toMatchObject({ method: "DELETE" })
+    expect(proxy.log.at(-1)?.path).toContain("/_gpt-live/sessions/")
   }).pipe(Effect.map(() => undefined)),
 )
 
@@ -1320,6 +1343,7 @@ it.effect("a close that names moderation clears memory; a call that started empt
     const { sidebands, server, json } = yield* setup()
     const events = (callID: string) => json("GET", `/voice/calls/${callID}/events?after=0`)
     const first = yield* json("POST", "/voice/calls", { sdp: offerSDP })
+    sidebands.opened[0]?.deliver({ type: "session.started" })
     // Not moderation: by type/code only, never by the message text.
     for (const error of [
       { type: "server_error", code: "internal" },

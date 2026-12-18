@@ -113,6 +113,8 @@ type Call = {
   remoteID?: string
   sideband?: Sideband
   sidebandClosed: Deferred.Deferred<void>
+  /** `session.started` arrived: an `error` before it is the service refusing the session. */
+  started?: boolean
   lastHeartbeat: number
   /** Confirmed lease deadline (server time mapped to the request start), minus the safety margin. */
   leaseUntil: number
@@ -266,7 +268,7 @@ export function makeVoice(input: {
     )
     call.sideband = input.sideband(
       input.proxy.origin.replace(/^http/, "ws") + sidebandPath(created.remoteID),
-      alphaHeaders,
+      { ...alphaHeaders, "voice-session-id": call.generation.toLowerCase() },
       {
         message: (text) => Queue.offerUnsafe(call.inbox, text),
         closed: (close) => {
@@ -312,6 +314,8 @@ export function makeVoice(input: {
               "thread-id": call.sessionId,
               "x-session-id": call.sessionId,
               "x-gpt-live-generation": call.generation,
+              // One per call, as openai/codex sends it; the sideband repeats it.
+              "voice-session-id": call.generation.toLowerCase(),
             },
           },
           limits.createMs,
@@ -367,6 +371,7 @@ export function makeVoice(input: {
     switch (event.type) {
       case "session.started": {
         const session = started(event)
+        call.started = true
         yield* Effect.logInfo("Watch call session started", {
           call: call.id,
           remoteID: call.remoteID,
@@ -462,7 +467,11 @@ export function makeVoice(input: {
           ...(yield* correlation(call)),
         })
         if (moderated(error)) return yield* pendModeration(call, [error.type, error.code].filter(Boolean).join("/"))
-        return yield* emit(call, { type: "error", code: "voice_error", message: "O serviço de voz informou um erro." })
+        yield* emit(call, { type: "error", code: "voice_error", message: "O serviço de voz informou um erro." })
+        // Before `session.started` no command of ours is out: the service refused the session, though the creation
+        // answered 201 (18/12, `forbidden: Session access denied.`). The call ends now instead of at a deadline.
+        if (!call.started) return yield* end(call, "session_refused")
+        return
       }
       case "session.closed": {
         call.closed = closed(event)

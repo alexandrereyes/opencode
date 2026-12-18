@@ -347,7 +347,8 @@ goes to memory through the memory lane as an interrupted `<callID>:partial-assis
 the assistant's first, unless moderation cleared the call; `custom.voice.end` runs after it. An ended call's
 events stay readable for 60 s. A new call ends the device's previous one (`reason: "replaced"`). Other end reasons:
 `client_end`, `heartbeat_timeout`, `lease_refused`, `lease_lost`, `max_duration`, `session_closed`,
-`sideband_closed`, `shutdown`. The watch shows every reason but its own `client_end` and `replaced` as a notice
+`sideband_closed`, `shutdown`, and `session_refused` (an `error` before `session.started`: the service refused a
+session whose creation it had answered 201, so the call ends at once instead of staying in `connecting`). The watch shows every reason but its own `client_end` and `replaced` as a notice
 (`WatchVoiceEnd`, for example "A conversa foi encerrada pelo serviço de voz." for `sideband_closed`) with Fechar and
 Tentar de novo, and reports it in its diagnostics as `voice.failed` with `stage: ended`. When the media ends first
 (`sessionEnded`), it waits 3 s for that reason before showing the generic service notice.

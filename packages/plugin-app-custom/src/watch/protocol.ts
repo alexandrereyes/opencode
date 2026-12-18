@@ -6,7 +6,6 @@ import { sanitize } from "../voice/sanitize.js"
 // moving to the official API changes this file while `voice.ts` keeps the orchestration. The iPhone's `VoiceProtocol`
 // (OpenCodeKit) is the same wire; the MyAgents `docs/voice.md` ("Rota do Codex e API oficial") maps each name.
 
-export const model = "gpt-live-1-codex"
 /** The Codex alpha headers, on the creation and on the sideband. */
 export const alphaHeaders = { "OpenAI-Alpha": "quicksilver=v2", originator: "a2a-chat" }
 export const createPath = "/backend-api/codex/realtime/calls?intent=quicksilver&architecture=avas"
@@ -20,7 +19,11 @@ export function callID(location: string) {
   return location.split("?")[0]?.replace(/\/$/, "").split("/").pop() || undefined
 }
 
-/** The creation's body: the offer and the `session`, with client delegation and, when there are any, `initial_items`. */
+/**
+ * The creation's body: the offer and the `session`, with client delegation and, when there are any, `initial_items`.
+ * No `model`, as openai/codex's TUI: the service uses the subscription's default (GPT-Live-1.2 on 18/12). The voice
+ * stays: the llm-proxy picks one of several accounts, each with its own saved voice.
+ */
 export function creation(input: {
   readonly sdp: string
   readonly instructions: string
@@ -30,7 +33,6 @@ export function creation(input: {
   return {
     sdp: input.sdp,
     session: {
-      model,
       instructions: input.instructions,
       audio: { output: { voice: input.voice } },
       delegation: { type: "client" },
