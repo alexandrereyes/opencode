@@ -113,20 +113,39 @@ export async function publish(home: string, commit: string, staging?: string) {
   await point(home, "prepared", commit)
 }
 
+/**
+ * How a release gets its web UI. Upstream's web app is the Rune Web bundle since 2.6, built with a Rust toolchain
+ * outside this script, so the operator names a prebuilt bundle or asks for a release without the web UI. Nothing is
+ * assumed: a release never loses the web UI unnoticed.
+ */
+export function webUi(env: Record<string, string | undefined>) {
+  const bundle = env.OPENCODE_WEB_DIR?.trim()
+  if (bundle) {
+    if (!path.isAbsolute(bundle)) throw new Error("OPENCODE_WEB_DIR must be an absolute path")
+    return { flags: [], description: `embedded Rune Web bundle ${bundle}` }
+  }
+  if (env.OPENCODE_CUSTOM_WEB === "none") return { flags: ["--skip-web-ui"], description: "no web UI" }
+  throw new Error(
+    "Choose the release's web UI: set OPENCODE_WEB_DIR to a prebuilt Rune Web bundle (cd packages/desktop && pwsh scripts/web.ps1 -NoServe writes target/web), or OPENCODE_CUSTOM_WEB=none for a release without the web UI",
+  )
+}
+
 export async function prepare(home: string, dryRun = false) {
   if ((await command(["git", "branch", "--show-current"])) !== "custom")
     throw new Error("Prepare requires branch custom")
   if (await command(["git", "status", "--porcelain"]))
     throw new Error("Commit or stash changes before preparing a release")
   const commit = await command(["git", "rev-parse", "HEAD"])
-  if (dryRun) {
-    console.log(
-      `Prepare ${commit}: git archive, frozen install, package typechecks, plugin and CLI build (embedded upstream web app); publish ${home}/releases/${commit}`,
-    )
+  if (await Bun.file(path.join(home, "releases", commit, "manual-release.json")).exists()) {
+    if (dryRun) console.log(`Prepare ${commit}: already published in ${home}/releases/${commit}`)
+    else await publish(home, commit)
     return commit
   }
-  if (await Bun.file(path.join(home, "releases", commit, "manual-release.json")).exists()) {
-    await publish(home, commit)
+  const web = webUi(process.env)
+  if (dryRun) {
+    console.log(
+      `Prepare ${commit}: git archive, frozen install, package typechecks, plugin and CLI build (${web.description}); publish ${home}/releases/${commit}`,
+    )
     return commit
   }
   // The build scripts enforce the root packageManager's Bun, and the release embeds the Bun that runs this script.
@@ -159,11 +178,11 @@ export async function prepare(home: string, dryRun = false) {
   await command(["git", "archive", "--format=tar", `--output=${work}/source.tar`, commit])
   await command(["tar", "-xf", `${work}/source.tar`, "-C", source])
   await command([`${work}/bin/bun`, "install", "--frozen-lockfile", "--backend=copyfile"], source, env, false)
-  for (const pkg of ["cli", "app", "plugin-app-custom"])
+  for (const pkg of ["cli", "plugin-app-custom"])
     await command([`${work}/bin/bun`, "typecheck"], path.join(source, "packages", pkg), env, false)
   await command([`${work}/bin/bun`, "run", "build"], path.join(source, "packages/plugin-app-custom"), env, false)
   await command(
-    [`${work}/bin/bun`, "run", "script/build.ts", "--single", "--skip-install"],
+    [`${work}/bin/bun`, "run", "script/build.ts", "--single", "--skip-install", ...web.flags],
     path.join(source, "packages/cli"),
     env,
     false,

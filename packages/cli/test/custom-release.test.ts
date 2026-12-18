@@ -35,6 +35,7 @@ import {
   systemd,
   unit,
   unitName,
+  webUi,
 } from "../script/custom-release"
 
 const first = "a".repeat(40)
@@ -1385,10 +1386,20 @@ async function proxyFixture(config: Record<string, unknown> = { password: "pw" }
   }
 }
 
+test("a release build names its web UI: a prebuilt bundle or none, never an assumed default", () => {
+  expect(webUi({ OPENCODE_WEB_DIR: "/bundles/web" })).toEqual({
+    flags: [],
+    description: "embedded Rune Web bundle /bundles/web",
+  })
+  expect(webUi({ OPENCODE_CUSTOM_WEB: "none" }).flags).toEqual(["--skip-web-ui"])
+  expect(() => webUi({})).toThrow("Choose the release's web UI")
+  expect(() => webUi({ OPENCODE_WEB_DIR: "target/web" })).toThrow("absolute path")
+})
+
 const basic = (secret: string, user = "opencode") => `Basic ${Buffer.from(`${user}:${secret}`).toString("base64")}`
-/** A session token issued by the server itself (pairing links, web sign-in); `expired` dates it in the past. */
-function sessionToken(password: string, expired = false) {
-  const now = expired ? Date.now() - (ServerAuth.SESSION_TTL_SECONDS + 60) * 1000 : Date.now()
+/** A session token issued by the server itself (pairing links); `old` stamps it in the past. */
+function sessionToken(password: string, old = false) {
+  const now = old ? Date.now() - (ServerAuth.SESSION_COOKIE_SECONDS + 60) * 1000 : Date.now()
   return ServerAuth.issueSession(ServerAuth.Config.of({ password: Option.some(password), username: "opencode" }), now)!
 }
 async function echoed(url: string, headers: Record<string, string> = {}) {
@@ -1418,7 +1429,6 @@ test("the 4096 proxy refuses requests without the server's credentials and never
     expect([fetched.status, fetched.headers.get("www-authenticate")]).toEqual([401, null])
     expect(await status("/api/session", { authorization: basic("wrong") })).toBe(401)
     expect(await status("/api/session", { authorization: basic("pw", "admin") })).toBe(401)
-    expect(await status("/api/session", { authorization: basic(sessionToken("pw", true)) })).toBe(401)
     expect(await status("/api/session", { authorization: basic(sessionToken("other")) })).toBe(401)
     expect(await status(`/api/session?auth_token=${Buffer.from("opencode:wrong").toString("base64")}`)).toBe(401)
     // A wrong auth_token wins over a right header, as on the server.
@@ -1432,11 +1442,10 @@ test("the 4096 proxy refuses requests without the server's credentials and never
     expect(await status("/resources/../api/session")).toBe(401)
     expect(await status("/resources/%2e%2e/api/session")).toBe(401)
     expect(await status("/api/pty/p1/connect/../../../session?ticket=t")).toBe(401)
-    expect(
-      await status("/api/session", {
-        cookie: `${ServerAuth.sessionCookieName(`127.0.0.1:${proxy.port}`)}=${sessionToken("other")}`,
-      }),
-    ).toBe(401)
+    // The server no longer signs anyone in by cookie, so a valid session token in one is not a credential.
+    expect(await status("/api/session", { cookie: `a=b; opencode_session_${proxy.port}=${sessionToken("pw")}` })).toBe(
+      401,
+    )
     expect(proxy.seen).toEqual([])
 
     expect(await (await fetch(`${proxy.base}/api/session`, { headers: { authorization: basic("pw") } })).text()).toBe(
@@ -1445,9 +1454,9 @@ test("the 4096 proxy refuses requests without the server's credentials and never
     const token = Buffer.from("opencode:pw").toString("base64")
     expect(await status(`/api/session?auth_token=${encodeURIComponent(token)}`)).toBe(200)
     expect(await status("/api/session", { authorization: basic(sessionToken("pw")) })).toBe(200)
-    expect(await status("/api/session", { cookie: `a=b; opencode_session_${proxy.port}=${sessionToken("pw")}` })).toBe(
-      200,
-    )
+    // A session token stays valid until the password changes, whatever its timestamp, as on the server.
+    const old = sessionToken("pw", true)
+    expect(await status("/api/session", { authorization: basic(old) })).toBe(200)
     // The server validates pairing codes and tickets itself.
     expect(await status("/auth/connect/code1")).toBe(200)
     expect(await status("/api/pty/p1/connect?ticket=t")).toBe(200)
@@ -1457,7 +1466,7 @@ test("the 4096 proxy refuses requests without the server's credentials and never
       ["/api/session", basic("pw")],
       [`/api/session?auth_token=${encodeURIComponent(token)}`, null],
       ["/api/session", basic(sessionToken("pw"))],
-      ["/api/session", null],
+      ["/api/session", basic(old)],
       ["/auth/connect/code1", null],
       ["/api/pty/p1/connect?ticket=t", null],
       ["/api/experimental/persistent-pty/p1/connect?ticket=t", null],
@@ -1532,7 +1541,7 @@ test("the 4096 proxy forwards /resources to the hub with its ticket only, never 
     const response = await fetch(`${proxy.base}/resources/x/snapshot?ticket=t`, {
       headers: {
         authorization: basic("pw"),
-        cookie: `${ServerAuth.sessionCookieName(`127.0.0.1:${proxy.port}`)}=${sessionToken("pw")}`,
+        cookie: `opencode_session_${proxy.port}=${sessionToken("pw")}`,
       },
     })
     expect(await response.text()).toBe("hub")

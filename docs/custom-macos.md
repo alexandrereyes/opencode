@@ -347,10 +347,14 @@ entry point of the Cloudflare One route (`10.203.96.2:80` → nginx → 4096), o
 Its source is `packages/cli/script/custom-proxy.mjs`. Every user and process of the Mac can reach the loopback (the
 pf rule per user is not relied on), so the proxy **requires the server's own credentials** and never adds any:
 
-- It accepts exactly what the server accepts (`packages/server/src/middleware/authorization.ts`): `Basic` for
-  `opencode:<password>` or `opencode:<session token>` (pairing links), the same pair in `?auth_token=` (which wins
-  over the header), or the web sign-in cookie `opencode_session_<port>` from the same origin. Pairing redemption
+- It accepts the credentials the server accepts (`packages/server/src/middleware/authorization.ts`): `Basic` for
+  `opencode:<password>` or `opencode:<session token>` (pairing links), or the same pair in `?auth_token=` (which wins
+  over the header). Since upstream 2.6 a session token does not expire (it is valid until the password changes) and
+  the server no longer signs anyone in by cookie, so the proxy ignores cookies too. Pairing redemption
   (`/auth/connect/<code>`) and ticketed PTY/MCP connects (`?ticket=`) pass through; the server validates them.
+- It is stricter than the server for three routes the server opens without a password, none of which the native apps
+  use: a machine file read with a signed ticket, the machine link upgrade and the browser tunnel upgrade. Through
+  4096 they need the password or a session token.
 - Anything else gets the server's `401` (`WWW-Authenticate: Basic` for non-browser clients and navigations), for
   HTTP and WebSocket upgrades alike, before any upstream is contacted. Accepted requests go to the server unchanged,
   which checks them again. The password is read on every request from `<runtime>/config/opencode/service-custom.json`;

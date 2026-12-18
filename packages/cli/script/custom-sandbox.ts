@@ -191,6 +191,7 @@ async function up() {
       XDG_STATE_HOME: path.join(home, "xdg/state"),
       XDG_CACHE_HOME: path.join(home, "xdg/cache"),
       OPENCODE_CUSTOM_LAUNCHD: "1",
+      ...(process.env.OPENCODE_WEB_DIR ? { OPENCODE_WEB_DIR: path.resolve(process.env.OPENCODE_WEB_DIR) } : {}),
     }
     // The same MyCredentials secrets as production, through the same private channel: never in environment.json.
     const secrets = privateEnvScript(manual, "sandbox")
@@ -200,13 +201,10 @@ async function up() {
       Object.assign(runtime, { OPENCODE_PRIVATE_ENV_COMMAND: JSON.stringify([path.join(home, "private-env")]) })
     }
     await privateFile(path.join(home, "environment.json"), JSON.stringify(runtime))
-    console.log("Building the custom plugin and the upstream web app (service worker disabled)…")
+    // The sandbox serves a Rune Web bundle only when one was already built (packages/desktop/target/web, or
+    // OPENCODE_WEB_DIR); otherwise it answers the API, which is what the native apps use.
+    console.log("Building the custom plugin…")
     await run([process.execPath, "run", "build"], path.join(source, "packages/plugin-app-custom"))
-    await run([process.execPath, "run", "build"], path.join(source, "packages/app"))
-    if (!(await Bun.file(path.join(source, "packages/app/dist/index.html")).exists()))
-      throw new Error("Web build did not produce dist/index.html")
-    // The upstream app always registers /sw.js in production builds; without the file the sandbox origin keeps none.
-    await rm(path.join(source, "packages/app/dist/sw.js"), { force: true })
     // The hub runs in the foreground of `mac`: signals reach it through the bridge, and it ends with the bridge.
     const hubCommand = hub && [
       hub.bridge,

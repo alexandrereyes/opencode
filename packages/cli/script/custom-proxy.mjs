@@ -80,12 +80,11 @@ function same(a, b) {
   const right = Buffer.from(b)
   return left.length === right.length && timingSafeEqual(left, right)
 }
-// Session tokens from pairing links and the web sign-in: `<expires>.<hmac>`, keyed by the password.
+// Session tokens from pairing links: `<seconds>.<hmac>`, keyed by the password. Like the server since 2.6, the
+// timestamp is not an expiry: a token stays valid until the password changes.
 function session(token, password) {
   const parts = token.split(".")
-  if (parts.length !== 2) return false
-  const expires = Number(parts[0])
-  if (!Number.isSafeInteger(expires) || expires * 1000 <= Date.now()) return false
+  if (parts.length !== 2 || !/^\d+$/.test(parts[0]) || !Number.isSafeInteger(Number(parts[0]))) return false
   const key = createHmac("sha256", password).update("opencode-session-v1").digest()
   return same(parts[1], createHmac("sha256", key).update(parts[0]).digest("base64url"))
 }
@@ -96,27 +95,13 @@ function credential(encoded, password) {
   const secret = decoded.slice(separator + 1)
   return same(secret, password) || session(secret, password)
 }
-function sessionCookie(req, password) {
-  const host = req.headers.host ?? ""
-  const hostPort = URL.parse(`http://${host}`)?.port
-  const name = hostPort ? `opencode_session_${hostPort}` : "opencode_session"
-  const entry = (req.headers.cookie ?? "")
-    .split(";")
-    .map((part) => part.trim())
-    .find((part) => part.startsWith(name + "="))
-  const token = entry?.slice(name.length + 1)
-  if (!token) return false
-  // Same-site pages on other ports still send the cookie, so only same-origin requests may use it.
-  if (req.headers.origin !== undefined && URL.parse(req.headers.origin)?.host !== host) return false
-  return session(token, password)
-}
 function authorized(req, url, password) {
   if (pairing.test(url.pathname)) return true
   if (url.searchParams.get("ticket") && ticketed.some((route) => route.test(url.pathname))) return true
   const token = url.searchParams.get("auth_token")
   const header = /^Basic\s+(.+)$/i.exec(req.headers.authorization ?? "")?.[1]
   const encoded = token || header
-  return (encoded !== undefined && credential(encoded, password)) || sessionCookie(req, password)
+  return encoded !== undefined && credential(encoded, password)
 }
 function challenge(req) {
   const mode = req.headers["sec-fetch-mode"]
