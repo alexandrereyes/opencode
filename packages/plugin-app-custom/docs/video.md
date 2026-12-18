@@ -114,7 +114,7 @@ How much is audible at once follows from what a page carries (observed on 18/12/
 
 | What the model asks for | Audio per page | Audible at once | After one page more |
 | --- | --- | --- | --- |
-| Audio alone, or with sparse frames (about one every 2.5 seconds or fewer) | 30 s | up to 120 s | the last 60 s |
+| Audio alone, or with sparse frames (seen with one frame every 5 seconds) | 30 s | up to 120 s | the last 60 s |
 | Audio with one frame per second, the default | 10 s | up to 40 s | the last 20 s |
 
 Beyond those lengths the model depends on its notes. Audio from other videos and audio attachments of the same
