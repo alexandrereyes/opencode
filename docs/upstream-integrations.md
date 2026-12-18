@@ -592,9 +592,26 @@ transport, async tools in `packages/ai`).
   and the bundled `custom-plugin.ts`. The binary, without the custom plugin, served `/api/info`, `/api/project`,
   `/api/skill` (with `slash` from frontmatter), `/api/mcp` and `/api/experimental/flag` (every listed flag off) with
   200 on a free loopback port, its own database and configuration; no credentials answers 401 and `/` answers 404.
-- Not done: `custom:prepare` itself (it requires the `custom` branch), the macOS bundle and signing, and
-  `custom-smoke.ts`; a Rune Web build and a release that embeds it; the release binary with the custom plugin loaded,
-  and a sandbox check with the native apps; a real audio request through `llm-proxy`; the native-app check of the MCP
+- `custom-smoke.ts`, on 2026-12-18 at `af16fe5566`. It still looked for the former web app's `/_assets/` in the
+  page and so failed on every 2.6 binary; it now checks the web UI as the release chose it (`docs/custom-macos.md`,
+  "Isolated source development"). With a binary built `--skip-web-ui` and `OPENCODE_CUSTOM_WEB=none` every step
+  passes: the parser smoke, the macOS bundle signed with the smoke's own temporary keychain, the bundled plugin (484
+  modules, 0.71 MB), sealing and publication, `serve --service` on a free port with its own state, matching CLI and
+  server versions, the managed-service registration, the plugin RPC save, list and invalid-input rejection, 404 for
+  the page, and the release's file list. With a binary that embeds a stand-in bundle (upstream's page and empty
+  start files, not a Rune Web build) and `OPENCODE_WEB_DIR`, it passes with the page and the start files served.
+  Each binary fails under the other choice, and the smoke stops when neither is set.
+- The custom plugin's tests no longer read the developer's global directories: a server started on a database file
+  imported the legacy `auth.json` of the data directory, and with an `opencode` key there it reached for
+  `opencode.ai/console` and failed (`server-voice`, `server-snippets` and `server-worktrees` from a shell with the
+  real `HOME`; the clean environment above has none). `serves custom worktree deletion while preserving native
+  routes` still fails wherever `git` answers in another language: with no `LANG` or `LC_ALL`, Homebrew's git on this
+  Mac answers in Portuguese, and both the core and the plugin recognize "needs force" by git's English message. It
+  passes with `LC_ALL=C` or with the system's git first on `PATH`, as in the clean environment above, and fails the
+  same way on the custom parent `5babae2ee1`. The production server runs without `LANG` and with Homebrew first on
+  `PATH`; whether to fix the recognition or the server's environment is open.
+- Not done: `custom:prepare` itself (it requires the `custom` branch); a Rune Web build and a release that embeds
+  it; a sandbox check with the native apps; a real audio request through `llm-proxy`; the native-app check of the MCP
   exit condition in `docs/upstream-overrides.md`; the Windows and Linux legs.
 
 ## V2 integration — 2026-12-04
