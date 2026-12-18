@@ -62,7 +62,9 @@ describe("SubagentReport settlement", () => {
       const context = yield* buildExecution(scope, replies(database, child, "Investigation complete"))
       const execution = Context.get(context, SessionExecution.Service)
 
-      yield* execution.wake(child)
+      // A wake with nothing to promote starts no execution in this fork. These wakes stand in for a notified
+      // child, whose notice is an admitted inbox item in production; an explicit resume always runs.
+      yield* execution.resume(child)
       yield* execution.awaitIdle(child)
       yield* execution.awaitIdle(parent)
 
@@ -98,7 +100,7 @@ describe("SubagentReport settlement", () => {
       const context = yield* buildExecution(scope, replies(database, child, "Triage done", "Follow-up done"))
       const execution = Context.get(context, SessionExecution.Service)
 
-      yield* execution.wake(child)
+      yield* execution.resume(child)
       yield* execution.awaitIdle(child)
       yield* execution.awaitIdle(parent)
       expect(yield* claims(database)).toEqual({ [parent]: false, [child]: false })
@@ -144,7 +146,7 @@ describe("SubagentReport settlement", () => {
       const context = yield* buildExecution(scope, replies(database, child, "Worker done", "Follow-up done"))
       const execution = Context.get(context, SessionExecution.Service)
 
-      yield* execution.wake(child)
+      yield* execution.resume(child)
       yield* execution.awaitIdle(child)
       yield* execution.awaitIdle(parent)
       expect(yield* claims(database)).toEqual({ [parent]: false, [child]: false })
@@ -279,7 +281,7 @@ describe("SubagentReport settlement", () => {
       expect(yield* execution.interrupt(stopping)).toBe(true)
       expect(yield* execution.isActive(stopping)).toBe(true)
 
-      yield* execution.wake(child)
+      yield* execution.resume(child)
       yield* execution.awaitIdle(child)
 
       // The report does not wait for descendants: they are genuinely draining right now.
@@ -334,7 +336,7 @@ describe("SubagentReport settlement", () => {
       )
       const execution = Context.get(context, SessionExecution.Service)
 
-      yield* execution.wake(child)
+      yield* execution.resume(child)
       yield* execution.awaitIdle(child)
       const first = yield* SessionInbox.list(database.db, parent)
       expect(text(first[0])).toContain("Started tests")
@@ -346,7 +348,7 @@ describe("SubagentReport settlement", () => {
       const marker = (yield* jobs.pendingBackground)[0]
       if (!marker) return yield* Effect.die("shell marker missing")
       yield* jobs.completeBackground(marker.notificationID)
-      yield* execution.wake(child)
+      yield* execution.resume(child)
       yield* execution.awaitIdle(child)
 
       const second = yield* SessionInbox.list(database.db, parent)
@@ -389,7 +391,7 @@ describe("SubagentReport settlement", () => {
       const execution = Context.get(context, SessionExecution.Service)
 
       // Empty wake and manual compaction both settle without a completed answer.
-      yield* execution.wake(child)
+      yield* execution.resume(child)
       yield* execution.awaitIdle(child)
       const inbox = yield* SessionInbox.Service
       yield* inbox.admitCompaction({
@@ -466,7 +468,7 @@ describe("SubagentReport settlement", () => {
       })
       const execution = Context.get(context, SessionExecution.Service)
 
-      yield* execution.wake(failed)
+      yield* execution.resume(failed).pipe(Effect.ignore)
       yield* execution.awaitIdle(failed)
       const reports = yield* SessionInbox.list(database.db, parent)
       expect(text(reports[0])).toContain('state="error"')
@@ -630,7 +632,7 @@ describe("SubagentReport under subagent_join", () => {
       expect((yield* jobs.pendingBackground).find((job) => job.id === child)).toMatchObject({ status: "running" })
 
       // A later turn while still blocked stays pinned to the original cursor.
-      yield* execution.wake(child)
+      yield* execution.resume(child)
       yield* execution.awaitIdle(child)
       expect(yield* SessionInbox.list(database.db, parent)).toEqual([])
       expect((yield* jobs.get(child))?.status).toBe("running")
@@ -905,7 +907,7 @@ describe("SubagentReport under subagent_join", () => {
       yield* Deferred.succeed(shellDone, undefined)
       yield* jobs.wait({ id: shell.id })
       yield* jobs.completeBackground(shell.notificationID)
-      yield* execution.wake(child)
+      yield* execution.resume(child)
       yield* execution.awaitIdle(child)
 
       const reports = yield* SessionInbox.list(database.db, parent)
@@ -962,7 +964,7 @@ describe("SubagentReport under subagent_join", () => {
       yield* Deferred.succeed(shellDone, undefined)
       yield* jobs.wait({ id: shell.id })
       yield* jobs.completeBackground(shell.notificationID)
-      yield* execution.wake(child)
+      yield* execution.resume(child)
       yield* execution.awaitIdle(child)
 
       const reports = yield* SessionInbox.list(database.db, parent)
@@ -1086,7 +1088,7 @@ describe("SubagentReport under subagent_join", () => {
       )
       const execution = Context.get(context, SessionExecution.Service)
       // A woken, already-reported child has no SubagentJob row (mode: none).
-      yield* execution.wake(child)
+      yield* execution.resume(child)
       yield* execution.awaitIdle(child)
 
       const rows = yield* database.db.select().from(JobTable).where(eq(JobTable.id, child)).all().pipe(Effect.orDie)

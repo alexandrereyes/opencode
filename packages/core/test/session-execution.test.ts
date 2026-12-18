@@ -774,7 +774,7 @@ describe("SessionExecution lifecycle", () => {
 
 const transportFailure = Effect.fail(
   new AIError({
-    reason: new TransportError({ message: "getaddrinfo ENOTFOUND", transport: "http", operation: "request" }),
+    reason: new AIError.Network({ message: "getaddrinfo ENOTFOUND", transport: "http", operation: "request" }),
   }),
 )
 

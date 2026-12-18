@@ -48,6 +48,8 @@ type Execution<E, Reason> = {
   scope: Promotable
   pendingWake?: Promotable
   stopping: boolean
+  /** The wake that started it had nothing to drain: it ended without a busy period. */
+  skipped: boolean
   interruptionReason?: Reason
 }
 
@@ -66,6 +68,13 @@ export const make = <Key, E, Reason = never>(options: {
   readonly drain: (key: Key, force: boolean, scope: Promotable, continued: boolean) => Effect.Effect<void, E>
   /** Runs once when a process-local busy period begins, before its first drain. */
   readonly started?: (key: Key) => Effect.Effect<void>
+  /**
+   * Whether a wake has nothing to drain in its scope. Such a wake, including a doorbell that
+   * survives a failed execution after it took that work, ends without a busy period: no
+   * `started`, drain or `settled`. Wakes arriving meanwhile ring its doorbell as usual. `run`
+   * never asks, and a `run` that joined such a wake runs once it ends.
+   */
+  readonly idle?: (key: Key, scope: Promotable) => Effect.Effect<boolean>
   /**
    * Runs in the execution fiber for every exit, including interruption, after the final
    * drain and before the execution settles (waiters resolve after it completes).
@@ -99,19 +108,35 @@ export const make = <Key, E, Reason = never>(options: {
         done: Deferred.makeUnsafe<void, E>(),
         scope,
         stopping: false,
+        skipped: false,
       }
       executions.set(key, execution)
       // The leading yield lets `owner` be assigned before the drain can settle, and keeps
       // failing self-waking executions from growing the stack across successor starts.
       // Drains start one tick after wake; callers observe progress through events or run.
+      // An interruption before `started` still settles, as upstream: only the idle skip does not.
       execution.owner = fork(
         Effect.yieldNow.pipe(
-          Effect.andThen(Effect.uninterruptible(options.started?.(key) ?? Effect.void)),
-          Effect.andThen(loop(key, execution, force, continued)),
+          Effect.andThen(force || !options.idle ? Effect.succeed(false) : options.idle(key, scope)),
+          Effect.flatMap((idle) =>
+            idle
+              ? Effect.sync(() => {
+                  execution.skipped = true
+                })
+              : Effect.uninterruptible(options.started?.(key) ?? Effect.void).pipe(
+                  Effect.andThen(loop(key, execution, force, continued)),
+                ),
+          ),
           Effect.onExit((exit) =>
             Effect.sync(() => {
               execution.owner = undefined
-            }).pipe(Effect.andThen(options.settled?.(key, exit, execution.interruptionReason) ?? Effect.void)),
+            }).pipe(
+              Effect.andThen(
+                execution.skipped
+                  ? Effect.void
+                  : (options.settled?.(key, exit, execution.interruptionReason) ?? Effect.void),
+              ),
+            ),
           ),
           Effect.onExit((exit) => Effect.sync(() => settle(key, execution, exit))),
           Effect.exit,
@@ -140,7 +165,10 @@ export const make = <Key, E, Reason = never>(options: {
           // successor a late doorbell starts.
           if (execution.stopping || execution.owner === undefined)
             return Deferred.await(execution.done).pipe(Effect.ignoreCause, Effect.andThen(run(key, runOptions)))
-          return Deferred.await(execution.done)
+          // A wake skipped as idle drained nothing: the resume that joined it still runs.
+          return Deferred.await(execution.done).pipe(
+            Effect.andThen(Effect.suspend(() => (execution.skipped ? run(key, runOptions) : Effect.void))),
+          )
         }
         return Deferred.await(start(key, true, "input", runOptions?.continued).done)
       })
