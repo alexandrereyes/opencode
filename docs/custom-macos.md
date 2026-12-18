@@ -630,7 +630,13 @@ bun script/custom-smoke.ts /absolute/path/to/compiled/custom/opencode
 
 It bundles the real plugin, seals/verifies the four-file release, asserts the release-owned
 Safari MCP command, starts only a temporary server with a fresh database and random port, checks matching CLI/server versions,
-embedded web, plugin RPC save/list and invalid-input rejection, then stops its own process.
+plugin RPC save/list and invalid-input rejection and the web UI, then stops its own process.
+
+The web UI is checked as the release chose it ("Web app" below), so run the smoke with the same
+`OPENCODE_WEB_DIR` or `OPENCODE_CUSTOM_WEB=none` the binary was built with; with neither it stops, as
+`custom:prepare` does. A binary with an embedded bundle must serve the page and the files Rune Web starts
+from; a binary without the web UI must answer 404 for the page. Either binary fails the smoke under the
+other choice, which is how a release built with the wrong one is caught.
 The measured macOS arm64 fixture was **184,056,606 bytes (175.53 MiB)**, including the
 201.64 KB plugin. Builds from a dirty development checkout are fixture evidence only;
 production preparation always archives the committed SHA.

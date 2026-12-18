@@ -130,6 +130,30 @@ export function webUi(env: Record<string, string | undefined>) {
   )
 }
 
+/** The files Rune Web starts from besides its page; upstream's build refuses a bundle without them. */
+const webStart = ["boot.js", "app.js", "app_bg.wasm"]
+
+/**
+ * Checks that a release's server answers for the web UI as its build chose (`webUi`): with an embedded bundle, the
+ * page and the files it starts from; without one, 404 for the page, which is that release's documented answer.
+ * Anything else means the binary was not built with the choice named.
+ */
+export async function verifyWebUi(origin: string, headers: Record<string, string>, embedded: boolean) {
+  const page = await fetch(`${origin}/`, { headers })
+  if (!embedded) {
+    if (page.status !== 404)
+      throw new Error(`A release without the web UI answers 404 for the page; this one answered ${page.status}`)
+    return "none" as const
+  }
+  if (!page.ok || !(page.headers.get("content-type") ?? "").includes("text/html"))
+    throw new Error(`The embedded web UI did not serve its page (HTTP ${page.status})`)
+  const missing = (
+    await Promise.all(webStart.map(async (file) => ((await fetch(`${origin}/${file}`, { headers })).ok ? [] : [file])))
+  ).flat()
+  if (missing.length) throw new Error(`The embedded web UI did not serve ${missing.join(", ")}`)
+  return "embedded" as const
+}
+
 export async function prepare(home: string, dryRun = false) {
   if ((await command(["git", "branch", "--show-current"])) !== "custom")
     throw new Error("Prepare requires branch custom")

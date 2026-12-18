@@ -1,17 +1,20 @@
 // Explicit integration check: only a fresh temporary database and an ephemeral
 // loopback port. Runs `serve --service` like the launchd job, registering only in
 // its temporary state directory; never discovers or controls an installed service.
+// The web UI is checked as the release chose it: run with the OPENCODE_WEB_DIR or
+// OPENCODE_CUSTOM_WEB=none the binary was built with, as for custom:prepare.
 import { mkdir, mkdtemp, readlink, rm } from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { serverConfig } from "./custom-config"
-import { artifacts, command, publish, seal, serviceConfigName } from "./custom-release"
+import { artifacts, command, publish, seal, serviceConfigName, verifyWebUi, webUi } from "./custom-release"
 import { bundle, bundleRelease } from "./custom-signing"
 import { verifyParser } from "./custom-parser-smoke"
 
 const binary = process.argv[2]
 if (!binary || !path.isAbsolute(binary))
   throw new Error("Usage: bun script/custom-smoke.ts /absolute/compiled/custom/opencode")
+const embedded = !webUi(process.env).flags.includes("--skip-web-ui")
 await mkdir(path.join(os.tmpdir(), "opencode"), { recursive: true })
 const work = await mkdtemp(path.join(os.tmpdir(), "opencode", "compact-smoke-"))
 const env = {
@@ -115,8 +118,7 @@ try {
     body: JSON.stringify({ input: { id: "invalid" } }),
   })
   if (invalid.ok) throw new Error("Bundled input validation was bypassed")
-  const web = await fetch(`http://127.0.0.1:${port}/`, { headers })
-  if (!web.ok || !(await web.text()).includes("/_assets/")) throw new Error("Embedded custom web failed")
+  const web = await verifyWebUi(`http://127.0.0.1:${port}`, headers, embedded)
   const files = Array.from(new Bun.Glob("**/*").scanSync({ cwd: release, onlyFiles: true })).sort()
   const expected = [
     ...artifacts.filter((file) => file !== "bin/opencode"),
@@ -134,7 +136,7 @@ try {
         files,
         bytes: files.reduce((sum, file) => sum + Bun.file(`${release}/${file}`).size, 0),
         rpc: "save/list/invalid-input passed",
-        web: 200,
+        web,
         health: 200,
       },
       null,
