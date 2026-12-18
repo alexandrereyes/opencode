@@ -2877,8 +2877,10 @@ describe("SessionRunnerLLM", () => {
       { providerID: "direct" },
     )
     yield* s.runPrompt("First")
-    expect(s.requests[0]?.system.map((part) => part.text).join("\n")).toContain("tools.project.stamp")
-    s.currentModel = LanguageModel.make({ id: "direct-model", provider: "direct", route: OpenAIChat.route })
+    const system = (request: LLMRequest | undefined) => request?.system.map((part) => part.text).join("\n") ?? ""
+    expect(system(s.requests[0])).toContain("# Code Mode")
+    expect(system(s.requests[0])).toContain("\n- project\n")
+    s.currentModel = languageModel({ ...s.currentModel, id: "direct-model", provider: "direct" })
     yield* s.bus.publish(SessionEvent.ModelSelected, {
       sessionID,
       model: { id: ID.make("direct-model"), providerID: Provider.ID.make("direct") },
@@ -2888,7 +2890,7 @@ describe("SessionRunnerLLM", () => {
     const direct = s.requests[1]!
     expect(direct.tools.map((tool) => tool.name)).toContain("project_stamp")
     expect(direct.tools.map((tool) => tool.name)).not.toContain("execute")
-    expect(direct.system.map((part) => part.text).join("\n")).not.toContain("tools.project.stamp")
+    expect(system(direct)).not.toContain("# Code Mode")
     expect(JSON.stringify(s.requests[2]?.messages)).toContain("receipt-83")
   })
 
