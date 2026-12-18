@@ -1,5 +1,5 @@
 import { expect } from "bun:test"
-import { Context, Deferred, Effect, Exit, Fiber, Layer } from "effect"
+import { Context, Deferred, Effect, Exit, Fiber, Layer, Option } from "effect"
 import { AppNodeBuilder } from "@opencode/core/effect/app-node-builder"
 import { Automation } from "@opencode/core/automation"
 import { Bus } from "@opencode/core/bus"
@@ -88,6 +88,8 @@ for (const failure of ["defect", "interrupt"] as const) {
           .pipe(Effect.scoped, Effect.exit, Effect.forkScoped)
         yield* Effect.addFinalizer(() => Deferred.succeed(release, undefined))
         yield* Deferred.await(entered)
+        // A boot still in flight has no requests yet and may never end: pending() answers without it.
+        expect(yield* host.request.pending().pipe(Effect.timeoutOption("2 seconds"))).toEqual(Option.some(expected))
         const pending = yield* host.request.pending().pipe(Effect.exit, Effect.forkScoped({ startImmediately: true }))
         yield* Deferred.succeed(release, undefined)
         expect(Exit.isFailure(yield* Fiber.join(boot))).toBe(true)

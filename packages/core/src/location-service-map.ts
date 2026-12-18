@@ -15,7 +15,18 @@ export interface Interface {
   readonly contextEffectOption: (
     ref: Location.Ref,
   ) => Effect.Effect<Option.Option<Context.Context<Instance.Services>>, Instance.Error, Scope.Scope>
-  /** Retains every healthy instance currently cached at the Location, default and private alike, skipping failed or dying builds. */
+  /**
+   * Custom (docs/upstream-integrations.md, "No sweep over every Location waits for one that is booting"): retains the
+   * Location's default services only when their boot already finished. Never waits: a boot in flight, which may never
+   * end, gives none, as a failed or missing one does. Absent on hand-built maps.
+   */
+  readonly readyContext?: (
+    ref: Location.Ref,
+  ) => Effect.Effect<Option.Option<Context.Context<Instance.Services>>, never, Scope.Scope>
+  /**
+   * Retains every healthy instance currently cached at the Location, default and private alike, skipping failed or
+   * dying builds and, as a custom change, the ones still booting.
+   */
   readonly cachedContexts: (
     ref: Location.Ref,
   ) => Effect.Effect<readonly Context.Context<Instance.Services>[], never, Scope.Scope>

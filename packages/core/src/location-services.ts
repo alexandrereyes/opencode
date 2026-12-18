@@ -185,6 +185,14 @@ export function buildLocationServiceMap(
         Layer.suspend(() => (reentrant() ? Layer.unwrap(Effect.die(reentrantError())) : inner.get(key)))
       const contextEffect = (key: Key) =>
         Effect.suspend(() => (reentrant() ? Effect.die(reentrantError()) : inner.contextEffect(key)))
+      // Custom: a build's `close` is set once its boot succeeded, so a key that has one is read without waiting.
+      const ready = (key: Key) => Option.getOrUndefined(MutableHashMap.get(builds, key))?.close !== undefined
+      const readyContext = (key: Key) =>
+        Effect.suspend(() => {
+          if (reentrant()) return Effect.die(reentrantError())
+          if (!ready(key)) return Effect.succeedNone
+          return inner.contextEffectOption(key).pipe(Effect.catchCause(() => Effect.succeedNone))
+        })
       const evict = (key: Key) =>
         Effect.suspend(() => {
           const build = Option.getOrUndefined(MutableHashMap.get(builds, key))
@@ -226,6 +234,7 @@ export function buildLocationServiceMap(
         contextEffect: (ref) => contextEffect(at(ref)),
         contextEffectOption: (ref) =>
           Effect.suspend(() => (reentrant() ? Effect.die(reentrantError()) : inner.contextEffectOption(at(ref)))),
+        readyContext: (ref) => readyContext(at(ref)),
         cachedContexts: (ref) => {
           const target = LocationServiceMap.canonical(ref)
           return Effect.suspend(() =>
@@ -235,8 +244,8 @@ export function buildLocationServiceMap(
                   Effect.forEach(
                     keys.filter((key) => Equal.equals(key.ref, target)),
                     // Isolate failures/defects per key so one broken sibling never kills a sweep or hides a healthy one.
-                    (key) =>
-                      inner.contextEffectOption(key).pipe(Effect.catchCause(() => Effect.succeed(Option.none()))),
+                    // Custom: a sibling still booting is skipped too, instead of awaited (`readyContext`).
+                    readyContext,
                     { concurrency: "unbounded" },
                   ).pipe(Effect.map((items) => items.flatMap(Option.toArray))),
                 ),

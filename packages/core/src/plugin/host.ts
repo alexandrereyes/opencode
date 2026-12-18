@@ -612,7 +612,8 @@ export const makeFactory = Effect.fn("PluginHost.makeFactory")(function* (plugin
         return yield* Effect.forEach(refs, (ref) =>
           Effect.scoped(
             Effect.gen(function* () {
-              const services = yield* locations.contextEffectOption(ref)
+              // A Location still booting has no requests yet, and its boot may never end: never wait for it.
+              const services = yield* (locations.readyContext ?? locations.contextEffectOption)(ref)
               if (Option.isNone(services)) return undefined
               const permissions = Context.get(services.value, Permission.Service)
               const forms = Context.get(services.value, Form.Service)
