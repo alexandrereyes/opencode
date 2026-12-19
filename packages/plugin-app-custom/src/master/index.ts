@@ -77,6 +77,8 @@ export function configureAgent(editor: AgentEditor) {
       { action: "opencode_worktree_list", resource: "*", effect: "deny" },
       // A question form blocks the voice flow, which only reads replies aloud: Mestra asks in its reply instead.
       { action: "question", resource: "*", effect: "deny" },
+      // Voice and Watch replies cannot render inline HTML visuals: Mestra answers in plain speech or text.
+      { action: "visual_render", resource: "*", effect: "deny" },
     ]
   })
 }

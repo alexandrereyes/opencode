@@ -44,7 +44,8 @@
     "./live-activity/rpc": "./src/live-activity/rpc.ts",
     "./notifications/rpc": "./src/notifications/rpc.ts",
     "./watch/rpc": "./src/watch/rpc.ts",
-    "./browser-handoff/rpc": "./src/browser-handoff/rpc.ts"
+    "./browser-handoff/rpc": "./src/browser-handoff/rpc.ts",
+    "./visual/rpc": "./src/visual/rpc.ts"
   },
   "scripts": {
     "build": "tsc -p tsconfig.build.json && bun script/copy-assets.ts",

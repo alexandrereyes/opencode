@@ -36,6 +36,7 @@ import { registerBrowserHandoffs, registerHandoffTool } from "./browser-handoff/
 import { registerToolDescriptions } from "./tool-descriptions/index.js"
 import { registerHost } from "./host/index.js"
 import { registerInstance } from "./instance/index.js"
+import { registerVisual } from "./visual/index.js"
 
 import { registerFamily } from "./session-family/index.js"
 
@@ -80,5 +81,6 @@ export default Plugin.define({
       yield* registerInstance(ctx)
       yield* registerLiveActivity(ctx)
       yield* registerWatch(ctx)
+      yield* registerVisual(ctx)
     }),
 })

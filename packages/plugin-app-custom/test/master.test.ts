@@ -48,7 +48,7 @@ function session(id: string, extra: Record<string, unknown> = {}) {
 }
 const root = session("ses_root")
 
-test("Mestra agent is primary, hidden, keeps its rules and hides the native worktree and question tools", () => {
+test("Mestra agent is primary, hidden, keeps its rules and hides the native worktree, question and visual_render tools", () => {
   const agents = new Map<string, Types.DeepMutable<Agent.Info>>()
   const editor: AgentEditor = {
     list: () => [...agents.values()],
@@ -72,6 +72,7 @@ test("Mestra agent is primary, hidden, keeps its rules and hides the native work
       { action: "opencode_worktree_create", resource: "*", effect: "deny" },
       { action: "opencode_worktree_list", resource: "*", effect: "deny" },
       { action: "question", resource: "*", effect: "deny" },
+      { action: "visual_render", resource: "*", effect: "deny" },
     ],
   })
   const system = agents.get(agentID)?.system ?? ""

@@ -176,3 +176,116 @@ test("lists skills loaded into the session in first-load order, across every pag
   expect(requests.filter((request) => request.type !== "skill")).toHaveLength(2)
   expect(await Transcript.Definition.methods.skills.output["~standard"].validate(loaded)).toEqual({ value: loaded })
 })
+
+test("omits visual_render input.html in transcript list without mutating history and preserves metadata.visual", async () => {
+  const inlineHtml = "<!doctype html><html><body><div>Revenue chart</div></body></html>"
+  const visualAssistant = decode({
+    id: "msg_visual",
+    type: "assistant",
+    time: { created: 10 },
+    agent: "build",
+    model: { providerID: "test", id: "test" },
+    content: [
+      {
+        type: "tool",
+        id: "tool_vis_done",
+        name: "visual_render",
+        time: { created: 10 },
+        state: {
+          status: "completed",
+          input: { title: "Revenue Q4", html: inlineHtml, height: 320 },
+          content: [{ type: "text", text: "Visual shown inline above your reply." }],
+          metadata: { visual: { id: "vis_abc123", title: "Revenue Q4", height: 320 } },
+        },
+      },
+      {
+        type: "tool",
+        id: "tool_vis_running",
+        name: "visual_render",
+        time: { created: 11 },
+        state: {
+          status: "running",
+          input: { title: "Live KPI", html: inlineHtml, height: 240 },
+          metadata: {},
+        },
+      },
+      {
+        type: "tool",
+        id: "tool_vis_path",
+        name: "visual_render",
+        time: { created: 12 },
+        state: {
+          status: "completed",
+          input: { title: "From File", path: "/tmp/report.html", height: 480 },
+          content: [{ type: "text", text: "Visual shown inline above your reply." }],
+          metadata: { visual: { id: "vis_file99", title: "From File", height: 480 } },
+        },
+      },
+      {
+        type: "tool",
+        id: "tool_vis_streaming",
+        name: "visual_render",
+        time: { created: 13 },
+        state: {
+          status: "streaming",
+          input: `{"title":"Big","html":"${inlineHtml}`,
+        },
+      },
+      {
+        type: "tool",
+        id: "tool_other_streaming",
+        name: "read",
+        time: { created: 14 },
+        state: {
+          status: "streaming",
+          input: '{"path":"/repo/a.ts"}',
+        },
+      },
+    ],
+  })
+
+  const page = await Effect.runPromise(
+    list(
+      {
+        list: () => Effect.succeed({ data: [visualAssistant], cursor: {} }),
+      },
+      { sessionID },
+    ),
+  )
+
+  const parts = page.data[0]?.type === "assistant" ? page.data[0].content : []
+  const [done, running, fromPath, streamingVisual, streamingOther] = parts
+
+  expect(done?.type === "tool" && done.state.status === "completed" ? done.state.input : undefined).toEqual({
+    title: "Revenue Q4",
+    height: 320,
+  })
+  expect(done?.type === "tool" && done.state.status === "completed" ? done.state.metadata : undefined).toEqual({
+    visual: { id: "vis_abc123", title: "Revenue Q4", height: 320 },
+  })
+  expect(running?.type === "tool" && running.state.status === "running" ? running.state.input : undefined).toEqual({
+    title: "Live KPI",
+    height: 240,
+  })
+  expect(fromPath?.type === "tool" && fromPath.state.status === "completed" ? fromPath.state.input : undefined).toEqual({
+    title: "From File",
+    path: "/tmp/report.html",
+    height: 480,
+  })
+  expect(streamingVisual?.type === "tool" && streamingVisual.state.status === "streaming" ? streamingVisual.state.input : undefined).toBe("")
+  expect(streamingOther?.type === "tool" && streamingOther.state.status === "streaming" ? streamingOther.state.input : undefined).toBe(
+    '{"path":"/repo/a.ts"}',
+  )
+  // Original message history must stay intact for the model.
+  const originalDone = visualAssistant.type === "assistant" ? visualAssistant.content[0] : undefined
+  expect(originalDone?.type === "tool" && originalDone.state.status === "completed" ? originalDone.state.input.html : undefined).toBe(
+    inlineHtml,
+  )
+  const originalStreaming = visualAssistant.type === "assistant" ? visualAssistant.content[3] : undefined
+  expect(
+    originalStreaming?.type === "tool" && originalStreaming.state.status === "streaming"
+      ? originalStreaming.state.input
+      : undefined,
+  ).toBe(`{"title":"Big","html":"${inlineHtml}`)
+  expect(await Transcript.Definition.methods.list.output["~standard"].validate(page)).toEqual({ value: page })
+})

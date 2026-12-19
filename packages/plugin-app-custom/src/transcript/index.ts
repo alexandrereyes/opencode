@@ -98,6 +98,20 @@ function leanMessage(message: SessionMessage.Info): SessionMessage.Info {
 }
 
 function leanTool(tool: SessionMessage.AssistantTool): SessionMessage.AssistantTool {
-  if ((tool.state.status !== "completed" && tool.state.status !== "error") || !tool.state.content) return tool
-  return { ...tool, state: { ...tool.state, content: omitInlineMedia(tool.state.content) } }
+  if (tool.state.status === "streaming") {
+    if (tool.name !== "visual_render" || tool.state.input.length === 0) return tool
+    return { ...tool, state: { ...tool.state, input: "" } }
+  }
+  const input =
+    tool.name === "visual_render" && typeof tool.state.input.html === "string"
+      ? omitKey(tool.state.input, "html")
+      : tool.state.input
+  if ((tool.state.status !== "completed" && tool.state.status !== "error") || !tool.state.content) {
+    return input === tool.state.input ? tool : { ...tool, state: { ...tool.state, input } }
+  }
+  return { ...tool, state: { ...tool.state, input, content: omitInlineMedia(tool.state.content) } }
+}
+
+function omitKey(record: Readonly<Record<string, unknown>>, key: string): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(record).filter(([entry]) => entry !== key))
 }
