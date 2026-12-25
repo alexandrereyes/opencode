@@ -4,7 +4,7 @@ import { optional } from "@opencode/schema/schema"
 import { Schema } from "effect"
 
 /**
- * Wire protocol between clients (the iOS viewer) and the resources hub. See `docs/resources.md`.
+ * Wire protocol between clients (the iOS viewer) and the resources broker. See `docs/resources.md`.
  *
  * Coordinates are normalized to the streamed frame: `x` and `y` in [0, 1], origin at the top left.
  */
@@ -79,11 +79,11 @@ export const Profile = Schema.Literals(["standard", "economy"])
 export type Profile = typeof Profile.Type
 
 /**
- * Client → hub text messages on `/stream`. Inputs need a control ticket. `ack` reports how many frames this
- * connection has received so far; once a viewer acknowledges, the hub keeps at most `maxFramesInFlight` frames on
+ * Client → server text messages on `/stream`. Inputs need a control ticket. `ack` reports how many frames this
+ * connection has received so far; once a viewer acknowledges, the server keeps at most `maxFramesInFlight` frames on
  * the way to it and holds back only the newest one. `profile` asks for a stream quality. `auth` swaps the socket's
  * ticket in place (a control ticket after taking control), so the stream is not torn down. Clients send these only
- * after the hub's `features` lists them.
+ * after the server's `features` lists them.
  */
 export const ClientMessage = Schema.Union([
   Schema.Struct({ type: Schema.Literal("ping"), t: Schema.Number }),
@@ -109,12 +109,12 @@ export interface Hello {
   readonly codec?: string
 }
 
-/** Unacknowledged frames the hub lets travel to an acknowledging viewer. */
+/** Unacknowledged frames the server lets travel to an acknowledging viewer. */
 export const maxFramesInFlight = 3
 
 /**
- * Hub → client text messages on `/stream`. Binary messages are frames (see `encodeFrame`). `features` comes first and
- * tells clients which optional messages this hub understands; older hubs never send it. `error` messages include
+ * Server → client text messages on `/stream`. Binary messages are frames (see `encodeFrame`). `features` comes first and
+ * tells clients which optional messages this server understands; older ones never send it. `error` messages include
  * `input_failed` (an input could not be applied; the event itself is never echoed), `input_overflow`,
  * `invalid_ticket` and (rev. 2026-11-07) `not_allowed` (the resource's `capabilities` refuse that input); a stream
  * that fails ends with `error` carrying the adapter's message. `end` reasons: `ended`, and for a browse handoff's
@@ -128,12 +128,12 @@ export type ServerMessage =
       readonly profiles: readonly Profile[]
     }
   | Hello
-  /** Something the viewer should show discreetly, from the adapter (for example "Chrome aberto sem porta CDP"). */
+  /** Something the viewer should show discreetly, from the adapter (for example that the browser would not capture the tab). */
   | { readonly type: "notice"; readonly message: string }
   /**
    * Every few seconds while streaming: this viewer's delivery counters (frames and bytes sent, held-back frames
    * replaced by newer ones, frames dropped, frames in flight) and, when the adapter reports capture times, the
-   * capture → hub age of the last interval. `hub` is the hub clock, for the client's clock offset.
+   * capture → server age of the last interval. `hub` is the server clock, for the client's clock offset.
    */
   | {
       readonly type: "stats"

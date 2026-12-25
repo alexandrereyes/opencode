@@ -8,8 +8,16 @@ import path from "node:path"
 // (docs/unified-summary.md, Configuration). Tests that need these variables pass their own env explicitly.
 // With the proxy's address, every server a test starts would also ask the real proxy for its video connector
 // (docs/video.md, When the tool is offered).
-for (const name of ["OPENCODE_HUB", "OPENCODE_SUMMARY_HUB", "OPENCODE_SUMMARY_HUB_PASSWORD", "OPENCODE_LLM_PROXY_URL"])
+for (const name of [
+  "OPENCODE_HUB",
+  "OPENCODE_SUMMARY_HUB",
+  "OPENCODE_SUMMARY_HUB_PASSWORD",
+  "OPENCODE_LLM_PROXY_URL",
+  "OPENCODE_RESOURCES_RIG",
+])
   delete process.env[name]
+// Nor may they take the port production's resources are served on.
+process.env.OPENCODE_RESOURCES_HUB_PORT = "0"
 
 // A server that a test starts on a database file imports the legacy auth.json of the data directory, and the global
 // directories are read when the modules load. With the developer's own, each such server would carry real

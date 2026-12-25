@@ -339,8 +339,8 @@ Other customizations:
   `cli/test/debug-paths.test.ts` the spawned CLI drops `OPENCODE_CONFIG_DIR` and `OPENCODE_DB`, so a run from a shell
   with the live server's environment cannot reach production paths. Exit: the plugin package gets a test preload with
   Core's HOME isolation (the Core tests), or upstream isolates the spawned CLI itself (`debug-paths`).
-- Repository level: root `AGENTS.md` (fork policy), `package.json` (`custom:*` scripts, the `@expo/serve-sim` patch the
-  custom plugin depends on, in `patches/@expo%2Fserve-sim@0.10.3.patch`), `bun.lock` (the custom packages' workspace
+- Repository level: root `AGENTS.md` (fork policy), `package.json` (`custom:*` scripts, the `@expo/serve-sim` patch of
+  the copy the release carries for the rig, in `patches/@expo%2Fserve-sim@0.10.3.patch`), `bun.lock` (the custom packages' workspace
   entries and dependencies) and `.gitignore` (`.playwright-cli/`, the Playwright CLI's local state). They stay while the
   fork exists. `packages/cli/script/custom-*.ts` and `packages/cli/test/custom-*.test.ts` do not exist upstream.
 

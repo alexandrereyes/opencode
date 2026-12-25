@@ -5,7 +5,7 @@ import { Tool } from "@opencode/schema/tool"
 import { Effect, Scope, Stream } from "effect"
 import type { Context } from "../context.js"
 import { Resources } from "../resources/rpc.js"
-import { hubSettings, makeHubClient, type HubClient } from "../resources/supervisor.js"
+import { sharedBroker, type ResourceBroker } from "../resources/broker.js"
 import { relayEndpoint, type TabRef } from "../resources/adapters/browse-relay.js"
 import { browseName, browseOwner, normalizeTabs } from "./calls.js"
 import { relayPage, type HandoffPage } from "./card.js"
@@ -62,7 +62,7 @@ export type Waiting = Pick<Entry, "id" | "sessionID" | "message" | "since"> & {
   /** The session's browse resource ID suffix (`browseOwner`). */
   readonly browse: string
   /**
-   * The tab the call waits on (`handoff`'s and `demonstrate`'s `tab`): browse's integer or a chosen id, which the hub
+   * The tab the call waits on (`handoff`'s and `demonstrate`'s `tab`): browse's integer or a chosen id, which the broker
    * resolves to the integer.
    */
   readonly tab: TabRef
@@ -70,13 +70,13 @@ export type Waiting = Pick<Entry, "id" | "sessionID" | "message" | "since"> & {
 }
 
 /**
- * The resource of a handoff that waits (`docs/browse-handoff-remoto.md`); the resources hub in production. Failures are
+ * The resource of a handoff that waits (`docs/browse-handoff-remoto.md`); the resources broker in production. Failures are
  * the port's to absorb: a handoff without a resource still waits and is still announced.
  */
 export interface HandoffResources {
-  /** Registers it as the handoff starts waiting; `undefined` when it gets none (no relay, no tab, an older hub). */
+  /** Registers it as the handoff starts waiting; `undefined` when it gets none (no relay, no tab). */
   readonly open: (handoff: Waiting) => Effect.Effect<string | undefined>
-  /** Ends it: its viewers get `end { reason }` and it leaves the hub, without a resources event yet. */
+  /** Ends it: its viewers get `end { reason }` without a resources event yet. */
   readonly close: (resourceID: string, outcome: BrowserHandoffs.Outcome) => Effect.Effect<void>
   /** `rpc.custom.resources.changed` for it, once the handoff's own end is announced. */
   readonly announce: (resourceID: string) => Effect.Effect<void>
@@ -252,14 +252,14 @@ const sameRequest = (a: unknown, b: unknown) =>
 /** What a browse handoff's resource offers and refuses (`browse-handoff-remoto.md`, section 3). */
 export const capabilities = Resources.handoffCapabilities
 
-/** `HandoffResources` over the resources hub; `endpoint` is the browse relay's (`meta.cdp`). */
-export function hubResources(
-  hub: Pick<HubClient, "upsert" | "remove" | "finish" | "announce">,
+/** `HandoffResources` over the resources broker; `endpoint` is the browse relay's (`meta.cdp`). */
+export function brokerResources(
+  broker: Pick<ResourceBroker, "upsert" | "finish" | "announce">,
   root: (sessionID: string) => Effect.Effect<string>,
   endpoint: () => Promise<string> = () => relayEndpoint(),
 ): HandoffResources {
-  const attempt = <A>(what: string, run: () => Promise<A>) =>
-    Effect.tryPromise(run).pipe(
+  const attempt = <A>(what: string, run: () => A | Promise<A>) =>
+    Effect.tryPromise(async () => run()).pipe(
       Effect.catchCause((cause) =>
         Effect.logWarning(`Browser handoff resource: ${what} failed`, { cause }).pipe(Effect.as(undefined)),
       ),
@@ -270,7 +270,7 @@ export function hubResources(
         const rootSessionID = yield* root(handoff.sessionID)
         const cdp = yield* Effect.promise(endpoint)
         const resource = yield* attempt("register", () =>
-          hub.upsert({
+          broker.upsert({
             kind: "chrome",
             meta: { kind: "chrome", cdp, browse: handoff.browse, targetID: String(handoff.tab) },
             purpose: handoff.message,
@@ -284,17 +284,11 @@ export function hubResources(
             handoff: { id: handoff.id, sessionID: handoff.sessionID, message: handoff.message, since: handoff.since },
           }),
         )
-        if (!resource) return undefined
-        // A hub from before this contract ignores `handoff` and would serve the tab without its locks: never offer it.
-        if (resource.handoff?.id !== handoff.id || resource.capabilities?.navigation !== false) {
-          yield* attempt("remove an unlocked registration", () => hub.remove(resource.id))
-          return undefined
-        }
-        return resource.id
+        return resource?.id
       }),
     close: (resourceID, outcome) =>
-      attempt("end", () => hub.finish(resourceID, Resources.handoffEndReasons[outcome])).pipe(Effect.asVoid),
-    announce: (resourceID) => attempt("announce", () => hub.announce([resourceID])).pipe(Effect.asVoid),
+      attempt("end", () => broker.finish(resourceID, Resources.handoffEndReasons[outcome])).pipe(Effect.asVoid),
+    announce: (resourceID) => attempt("announce", () => broker.announce([resourceID])).pipe(Effect.asVoid),
   }
 }
 
@@ -421,7 +415,7 @@ export const registerHandoffTool = Effect.fn("BrowserHandoffs.registerTool")(fun
 
 export const registerBrowserHandoffs = Effect.fn("BrowserHandoffs.register")(function* (
   ctx: Context,
-  hub: HubClient = makeHubClient(hubSettings()),
+  broker: ResourceBroker = sharedBroker(),
 ) {
   const registry = sharedRegistry()
   const waits = sharedWaits()
@@ -452,7 +446,7 @@ export const registerBrowserHandoffs = Effect.fn("BrowserHandoffs.register")(fun
     registry,
     scope,
     now: () => Date.now(),
-    resources: hubResources(hub, root),
+    resources: brokerResources(broker, root),
     announce: (sessionID, ended) =>
       registration.events
         .emit("changed", { sessionID, ...(ended ? { ended } : {}) })

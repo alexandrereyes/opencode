@@ -27,7 +27,8 @@
   "capabilities": {
     "navigation": false,
     "tabs": false,
-    "focus": true
+    "focus": true,
+    "control": true
   },
   "handoff": {
     "id": "brw_5a1f0c2e9b7d4e3f8a6b1c0d2e4f6a8b",

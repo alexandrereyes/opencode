@@ -11,7 +11,7 @@ afterEach(async () => {
 })
 
 test.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
-  "the release copy of serve-sim runs on its own beside the plugin",
+  "the release copy of serve-sim, which the rig loads from there, runs on its own",
   async () => {
     const staging = await mkdtemp(path.join(os.tmpdir(), "opencode-serve-sim-"))
     directories.push(staging)
@@ -36,16 +36,9 @@ test.skipIf(process.platform !== "darwin" || process.arch !== "arm64")(
   },
 )
 
-test.skipIf(process.arch !== "arm64")("a linux-arm64 release carries serve-sim's files for the Mac's hub", async () => {
+test("other platforms carry no serve-sim", async () => {
   const staging = await mkdtemp(path.join(os.tmpdir(), "opencode-serve-sim-linux-"))
   directories.push(staging)
   await bundleServeSim(path.resolve(import.meta.dirname, "../../.."), staging, "linux")
-  const modules = path.join(staging, "serve-sim/node_modules")
-  expect(await Bun.file(path.join(modules, "@expo/serve-sim/dist/serve-sim.js")).exists()).toBe(true)
-  expect(await Bun.file(path.join(modules, "ws/package.json")).exists()).toBe(true)
-  // Other platforms ship no serve-sim.
-  const other = await mkdtemp(path.join(os.tmpdir(), "opencode-serve-sim-win-"))
-  directories.push(other)
-  await bundleServeSim(path.resolve(import.meta.dirname, "../../.."), other, "win32")
-  expect(await Bun.file(path.join(other, "serve-sim/node_modules/ws/package.json")).exists()).toBe(false)
+  expect(await Bun.file(path.join(staging, "serve-sim/node_modules/ws/package.json")).exists()).toBe(false)
 })

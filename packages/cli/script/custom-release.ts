@@ -249,12 +249,13 @@ export async function plainRelease(staging: string, binary: string) {
 }
 
 /**
- * Copies Expo's serve-sim (Apache-2.0, prebuilt for Apple silicon) beside the plugin: the resources hub runs it with
- * the release binary (`BUN_BE_BUN`) to stream and drive iOS simulators. Its only runtime dependency is `ws`. A
- * linux-arm64 release carries the same files only to publish them with the Mac's hub (`publishResourcesHub`).
+ * Copies Expo's serve-sim (Apache-2.0, prebuilt for Apple silicon) beside the plugin. Nothing in OpenCode runs it: the
+ * rig does, to stream and drive the Mac's iOS simulators. The rig is a single binary without npm dependencies, so it
+ * loads `<runtime>/current/serve-sim/node_modules/@expo/serve-sim/dist/serve-sim.js` from the active release. Without
+ * this copy the next activation leaves every simulator without a screen. Its only runtime dependency is `ws`.
  */
 export async function bundleServeSim(source: string, staging: string, platform: string = process.platform) {
-  if (process.arch !== "arm64" || (platform !== "darwin" && platform !== "linux")) return
+  if (process.arch !== "arm64" || platform !== "darwin") return
   const pkg = await realpath(path.join(source, "packages/plugin-app-custom/node_modules/@expo/serve-sim"))
   const ws = path.dirname(Bun.resolveSync("ws/package.json", pkg))
   const modules = path.join(staging, "serve-sim/node_modules")
@@ -473,7 +474,7 @@ export function discardPlainServeRecovery(database: string) {
 
 export function scripts(home: string, config: Awaited<ReturnType<typeof settings>>) {
   const environment = Object.entries({
-    OPENCODE_RESOURCES_HUB_PORT: String(resourcesHubPort),
+    OPENCODE_RESOURCES_HUB_PORT: String(resourcesPort),
     ...config.environment,
     OPENCODE_DB: config.database,
     OPENCODE_CONFIG_DIR: config.config,
@@ -726,8 +727,6 @@ export type Service = {
   pid: () => Promise<number | undefined>
   /** Installs the repository's 4096 proxy after a successful activation; absent for fixture services. */
   proxy?: () => Promise<string>
-  /** Publishes the release's resources hub to the Mac after a successful Linux activation (`publishResourcesHub`). */
-  hub?: (release: { commit: string; directory: string }) => Promise<string>
   /** Installs the Mac's signed `bin/mac-controller` after a successful Linux activation (`installMacController`). */
   controller?: () => Promise<string>
   /** Writes the service definition before start; without it, activation writes the launchd plist into the runtime. */
@@ -792,7 +791,6 @@ export function systemd(
     now: Date.now,
     sleep: (ms: number) => Bun.sleep(ms),
   },
-  hub: Service["hub"] = (release) => publishResourcesHub(release),
   proxy: Service["proxy"] = () => installMacProxy(),
   controller: Service["controller"] = () => installMacController(),
 ): Service {
@@ -821,7 +819,6 @@ export function systemd(
     if (reload.code !== 0) throw new Error(`systemctl daemon-reload failed (${reload.code}): ${reload.stderr.trim()}`)
   }
   return {
-    hub,
     proxy,
     controller,
     install,
@@ -861,8 +858,8 @@ export function hostService(home: string): Service {
 }
 
 export const proxyLabel = "com.alexandrem.opencode2-ui"
-/** Loopback port of the session resources hub; the 4096 proxy (`custom-proxy.mjs`) forwards `/resources/*` to it. */
-export const resourcesHubPort = 4179
+/** Loopback port the server serves session resources on; the 4096 proxy (`custom-proxy.mjs`) forwards `/resources/*` to it. */
+export const resourcesPort = 4179
 
 /**
  * Replaces `<runtime>/bin/proxy.mjs` with `custom-proxy.mjs` and restarts the proxy job, only when the installed
@@ -895,7 +892,7 @@ export async function installMacProxy(host = { home: `/Users/${os.userInfo().use
 
 export async function macPublish(
   host: { home: string; mac: typeof onMac },
-  operation: "proxy" | "hub" | "controller",
+  operation: "proxy" | "controller",
   args: string[],
   input: Uint8Array,
 ) {
@@ -928,58 +925,6 @@ async function replaceProxy(
   return "proxy updated and restarted"
 }
 
-export const resourcesHubLabel = "local.opencode.resources-hub"
-
-/**
- * The Mac's standalone resources hub (LaunchAgent `local.opencode.resources-hub`), which serves a server running on
- * the Linux machine. Paths are under the Mac home `/Users/<user>`, which the Linux machine mounts at the same path.
- */
-export function resourcesHubPaths(macHome: string) {
-  const root = path.join(macHome, ".local/share/opencode-resources-hub")
-  return {
-    root,
-    current: path.join(root, "current"),
-    state: path.join(root, "state"),
-    info: path.join(root, "state/hub.json"),
-    playwright: path.join(root, "state/playwright-cli.json"),
-    log: path.join(root, "hub.log"),
-    plist: path.join(macHome, "Library/LaunchAgents", `${resourcesHubLabel}.plist`),
-  }
-}
-
-/**
- * The hub's LaunchAgent: the Mac's Bun runs `current/plugin/index.js --opencode-resources-hub` with no parent (it
- * never exits on its own), the fixed loopback port the 4096 proxy forwards to and `current/serve-sim`.
- */
-export function resourcesHubPlist(
-  macHome: string,
-  bun = path.join(macHome, ".local/share/opencode-custom-v2/bin/bun"),
-) {
-  const xml = (value: string) => value.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;")
-  const paths = resourcesHubPaths(macHome)
-  const environment = {
-    OPENCODE_RESOURCES_HUB_STATE: paths.state,
-    OPENCODE_RESOURCES_HUB_PORT: String(resourcesHubPort),
-    OPENCODE_SERVE_SIM: path.join(paths.current, "serve-sim/node_modules/@expo/serve-sim/dist/serve-sim.js"),
-    PATH: "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-  }
-  return `<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>Label</key><string>${resourcesHubLabel}</string>
-<key>ProgramArguments</key><array>${[bun, path.join(paths.current, "plugin/index.js"), "--opencode-resources-hub"].map((value) => `<string>${xml(value)}</string>`).join("")}</array>
-<key>EnvironmentVariables</key><dict>
-${Object.entries(environment)
-  .map(([key, value]) => `<key>${key}</key><string>${xml(value)}</string>`)
-  .join("\n")}
-</dict>
-<key>RunAtLoad</key><true/><key>KeepAlive</key><true/>
-<key>ProcessType</key><string>Interactive</string>
-<key>StandardOutPath</key><string>${xml(paths.log)}</string>
-<key>StandardErrorPath</key><string>${xml(paths.log)}</string>
-</dict></plist>\n`
-}
-
 /** Runs a command on the Mac from the OrbStack Linux machine (`mac`, with the Mac's login environment). */
 export async function onMac(args: string[], input?: Uint8Array) {
   // Host paths must not be probed or rewritten as Linux files by the bridge.
@@ -999,42 +944,6 @@ export async function onMac(args: string[], input?: Uint8Array) {
     child.exited,
   ])
   return { stdout, stderr, code }
-}
-
-/**
- * Publishes a Linux release's hub to the Mac, only when the hub's LaunchAgent is installed there: copies `plugin/` and
- * `serve-sim/` through stdin to the native Mac publisher, points `current` at it atomically, restarts
- * the job with `launchctl kickstart -k` and keeps the three newest hub releases besides `current`.
- */
-export async function publishResourcesHub(
-  release: { commit: string; directory: string },
-  host = { home: `/Users/${os.userInfo().username}`, mac: onMac },
-) {
-  const parts = []
-  for (const part of ["plugin", "serve-sim"])
-    if ((await readdir(path.join(release.directory, part)).catch(() => undefined)) !== undefined) parts.push(part)
-  const archive = Bun.spawn(["tar", "-C", release.directory, "-cf", "-", ...parts], {
-    env: { ...process.env, COPYFILE_DISABLE: "1" },
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "pipe",
-  })
-  const [data, error, code] = await Promise.all([
-    new Response(archive.stdout).arrayBuffer(),
-    new Response(archive.stderr).text(),
-    archive.exited,
-  ])
-  if (code !== 0) throw new Error(`Cannot archive the hub: ${error.trim()}`)
-  const publication = await macPublish(host, "hub", [release.commit], new Uint8Array(data))
-  if (publication !== "resources hub installed") return publication
-  const uid = (await host.mac(["id", "-u"])).stdout.trim()
-  if (!/^\d+$/.test(uid)) throw new Error(`Cannot read the Mac user ID through mac: ${JSON.stringify(uid)}`)
-  const result = await host.mac(["launchctl", "kickstart", "-k", `gui/${uid}/${resourcesHubLabel}`])
-  if (result.code !== 0)
-    throw new Error(
-      `Hub ${release.commit} copied and current, but restart failed (${result.code}): ${result.stderr.trim()}`,
-    )
-  return `resources hub ${release.commit} published and restarted`
 }
 
 export function portFree(port: number) {
@@ -1175,7 +1084,7 @@ export async function activate(
     )
   if (options.dryRun) {
     console.log(
-      `Verify the service password in ${path.join(config.config, serviceConfigName)}; when switching from plain serve, discard its unreconciled restart-recovery markers; stop ${label}; ${options.skipBackup ? "skip database backup" : `back up ${config.database}`}; current ${previous ?? "none"} -> ${commit}; install ${home}/bin/opencode2; start serve --service; authenticated healthcheck; then install bin/proxy.mjs and restart ${proxyLabel} only if it changed${service.hub ? `; publish the resources hub to the Mac and restart ${resourcesHubLabel} if its LaunchAgent is installed` : ""}. Failed boot stays stopped: no automatic database downgrade.`,
+      `Verify the service password in ${path.join(config.config, serviceConfigName)}; when switching from plain serve, discard its unreconciled restart-recovery markers; stop ${label}; ${options.skipBackup ? "skip database backup" : `back up ${config.database}`}; current ${previous ?? "none"} -> ${commit}; install ${home}/bin/opencode2; start serve --service; authenticated healthcheck; then install bin/proxy.mjs and restart ${proxyLabel} only if it changed. Failed boot stays stopped: no automatic database downgrade.`,
     )
     return
   }
@@ -1249,10 +1158,6 @@ export async function activate(
         // The server is already healthy; a proxy failure is reported without undoing the activation.
         if (service.proxy)
           await service.proxy().then(console.log, (error: unknown) => console.error(`Proxy: ${String(error)}`))
-        if (service.hub)
-          await service
-            .hub({ commit, directory: release.directory })
-            .then(console.log, (error: unknown) => console.error(`Resources hub: ${String(error)}`))
         if (service.controller)
           await service
             .controller()
@@ -1331,14 +1236,9 @@ async function main() {
     )
     return
   }
-  if (action === "hub-plist") {
-    // Printed for the Mac's installer (core-infra/opencode-mac); runs on either machine: /Users/<user> is the same path.
-    process.stdout.write(resourcesHubPlist(`/Users/${os.userInfo().username}`))
-    return
-  }
   if (!["prepare", "activate", "update", "rollback", "migrate", "prune"].includes(action))
     throw new Error(
-      "Usage: custom:{prepare,activate,update,rollback,status,migrate,prune,hub-plist} [full-sha] [--dry-run]\nRollback: --database-compatible\nMigrate: --replace-launcher [--stop-beta]\nPrune: --keep=<count> (default 3)",
+      "Usage: custom:{prepare,activate,update,rollback,status,migrate,prune} [full-sha] [--dry-run]\nRollback: --database-compatible\nMigrate: --replace-launcher [--stop-beta]\nPrune: --keep=<count> (default 3)",
     )
   if (process.platform !== "darwin" && (process.platform !== "linux" || action === "migrate"))
     throw new Error("Manual custom deployment supports macOS, and Linux (systemd user unit) except migrate")

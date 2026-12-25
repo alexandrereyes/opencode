@@ -96,7 +96,7 @@ const alerts = async (sessionID: string) =>
     )
 
 const repo = path.join(home, "repos", `handoff-e2e-${token.slice(0, 8)}`)
-// The plugin and its hub find browse's relay as browse does. A sandbox keeps its own XDG directories, so the fake is
+// The plugin finds browse's relay as browse does. A sandbox keeps its own XDG directories, so the fake is
 // named there; one whose environment pins the relay would reach the real one instead.
 const environment = (await Bun.file(path.join(home, "environment.json")).json()) as Record<string, string | undefined>
 if (environment.OPENCODE_BROWSER_PORT || environment.OPENCODE_BROWSER_HOME)

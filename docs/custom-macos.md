@@ -59,11 +59,12 @@ Each `releases/<sha>` contains:
 - `bin/opencode`: relative symlink to the bundle executable, used by launchers and hashed
   through the link;
 - `plugin/index.js`: standalone custom plugin bundle, with Standard Schema RPC codec boundaries;
-- `serve-sim/node_modules/`: Expo's `@expo/serve-sim` (with the repository's patch that stops it from opening a
-  Device Hub window per simulator) and its `ws` dependency, copied from the plugin's installed dependencies on
-  Apple silicon, which the resources hub runs to stream and drive iOS simulators
-  (see `docs/resources-ios-simulator.md`). It is read-only like the rest of the release but outside the
-  hashed artifacts;
+- `serve-sim/node_modules/` (macOS, Apple silicon): Expo's `@expo/serve-sim` and its `ws` dependency. OpenCode does not
+  run it: the rig, a single binary without npm dependencies, loads it from `current/serve-sim` to show and drive the
+  Mac's iOS simulators, so a release without it leaves them without a screen. It carries the repository's patch: with
+  `SERVE_SIM_NO_HOST_WINDOW=1` it does not make Device Hub open a window per simulator, which would outlive the
+  simulator. The patch applies to that exact version; a new one needs the same guard before the Device Hub call. It is
+  read-only like the rest of the release but outside the hashed artifacts;
 - `server-config.json`: update disabled and the absolute release-owned plugin path;
 - `manual-release.json`: format 2, commit, version, platform, architecture and SHA-256 artifact hashes.
 
@@ -258,7 +259,7 @@ server runs the command once at startup (`@opencode/util/private-env`, see "Priv
 `docs/upstream-integrations.md`) and keeps the values in memory: `{env:NAME}` substitution, env-method
 integrations (`AI_GATEWAY_API_KEY` for `vercel`, models and speech) and the plugin read them there. They
 are never in `process.env` nor in the process's initial environment, so agent shells, PTYs, MCP servers,
-LSPs, formatters, the resources hub and every other child start without them, and `ps eww` on the server
+LSPs, formatters, `rig view` and every other child start without them, and `ps eww` on the server
 shows none. Only the listed paths are fetched, never the policy's other bindings.
 
 The policy and its key belong to the MyCredentials side: `opencode-skills` is code in
@@ -340,7 +341,7 @@ explicit rollback. Restoring a snapshot discards later writes. A failure before 
 pointer switch leaves the old pointer intact, possibly with the service stopped;
 correct the reported problem and rerun activation.
 
-### 4096 proxy and session resources hub
+### 4096 proxy and session resources
 
 The loopback proxy on 4096 (`com.alexandrem.opencode2-ui`, Homebrew Node, `<runtime>/bin/proxy.mjs`) is the
 entry point of the Cloudflare One route (`10.203.96.2:80` → nginx → 4096), of the Mac app and of local browsers.
@@ -361,8 +362,8 @@ pf rule per user is not relied on), so the proxy **requires the server's own cre
   a missing or empty password answers `503` (fail closed).
 - Paths are normalized (dot segments, `%2e`) before these checks and forwarded normalized, so `/resources/../…` or a
   ticketed prefix cannot route elsewhere.
-- `/resources/*` goes to the session resources hub on `127.0.0.1:4179` (WebSocket upgrades included) without
-  `authorization` or `cookie`; the hub authorizes each request with its own short tickets
+- `/resources/*` goes to the session resources of the same server, on `127.0.0.1:4179` (WebSocket upgrades included),
+  without `authorization` or `cookie`; they authorize each request with short tickets
   (`packages/plugin-app-custom/docs/resources.md`), which the authenticated server issues.
 - The Host/Origin guards (`localhost|127.0.0.1|[::1]:4096`) still answer `403` first.
 
@@ -379,17 +380,12 @@ A proxy failure is reported after the server is already healthy and does not und
 already-active shortcut does not touch the proxy.
 
 The server launcher exports `OPENCODE_RESOURCES_HUB_PORT=4179` (override it in `manual.json` `environment` only
-together with the proxy). The custom plugin starts the hub on demand as a separate process of the release binary
-(`BUN_BE_BUN=1 opencode plugin/index.js --opencode-resources-hub`), with the server as its parent: it exits with the
-server, and a hub crash never takes the server down. Its state lives in `$XDG_STATE_HOME/opencode/resources-hub`
-(`hub.json` with its secret, `resources.json`, `hub.log`). Sandboxes leave the port unset, so their hub binds a free
-loopback port and clients on the Mac connect to it directly.
+together with the proxy). The server itself listens there; there is no separate hub process, and nothing to install or
+publish for it. If another process holds the port when the server starts, the server takes it as soon as it is free.
+Sandboxes set it to `0`, any free port, and clients on the same machine connect to it directly.
 
-The hub can also run on its own, with no server as its parent (the Mac LaunchAgent that serves the Linux runtime,
-below): `OPENCODE_RESOURCES_HUB_STATE=<dir> OPENCODE_RESOURCES_HUB_PORT=4179 bun <release>/plugin/index.js
---opencode-resources-hub`. Without `OPENCODE_RESOURCES_HUB_PARENT` it only exits on `SIGTERM`. Besides `hub.json`
-it writes `<dir>/playwright-cli.json` (adds `--remote-debugging-port=0`), the file Mac shells must point
-`PLAYWRIGHT_MCP_CONFIG` to so the hub can mirror `playwright-cli` browsers.
+The simulators and emulators come from the rig, on the server that shows them (`packages/plugin-app-custom/docs/resources.md`,
+"Configuration").
 
 ### One-time migration from the old installation
 
@@ -517,8 +513,7 @@ The same `custom:prepare|update|activate|rollback|status|prune` commands run on 
 OrbStack machine `dev`, Ubuntu arm64; setup in `core-infra/opencode-mac`). Differences:
 
 - The release is the plain `bin/opencode` executable for the host (`cli-linux-arm64`, glibc), with no
-  `OpenCode Custom.app` or signing. It still carries `serve-sim/` (Mach-O files, never run on Linux) for the Mac's
-  hub.
+  `OpenCode Custom.app` or signing.
 - The service is the systemd **user** unit `~/.config/systemd/user/local.opencode.custom-manual.service`
   (first line `# Runtime <home>`, which owns it), started with the login environment (`/etc/profile`),
   `Restart=always`, log in `<home>/logs/server.log`. It needs lingering (`loginctl enable-linger`).
@@ -530,8 +525,8 @@ OrbStack machine `dev`, Ubuntu arm64; setup in `core-infra/opencode-mac`). Diffe
   start; that is expected. A stop first rewrites an outdated unit and runs `daemon-reload`, so the new `KillMode`
   already applies to the stop that replaces an older unit.
 - The 4096 proxy stays on the Mac and reaches the server through OrbStack, which forwards the machine's
-  `127.0.0.1:4178` to the Mac's loopback; its `/resources/*` go to the Mac's hub on `127.0.0.1:4179` (below), not to
-  Linux. It checks credentials against the **Mac's** `~/.local/share/opencode-custom-v2/config/opencode/service-custom.json`
+  `127.0.0.1:4178` to the Mac's loopback, as it does for `/resources/*` on
+  `127.0.0.1:4179`. It checks credentials against the **Mac's** `~/.local/share/opencode-custom-v2/config/opencode/service-custom.json`
   (`hostname`, `port`, `password`), so that file's `password` must equal the Linux server's. After a successful activation, `installMacProxy` does what `installProxy` does on macOS through the mounted
   `/Users`: only when `~/Library/LaunchAgents/com.alexandrem.opencode2-ui.plist` exists and its `ProgramArguments`
   (read with `mac plutil`) run the Mac runtime's `~/.local/share/opencode-custom-v2/bin/proxy.mjs`, and only when the
@@ -543,7 +538,7 @@ OrbStack machine `dev`, Ubuntu arm64; setup in `core-infra/opencode-mac`). Diffe
   descendants of `local.opencode.custom` (MacLock, for Computer Use while the Mac is locked) refuse them, and its
   Accessibility, event-posting and input-monitoring checks fail. After a successful activation,
   `installMacController` (`custom-mac-controller.ts`) sends `custom-mac-controller.c` on stdin to the Mac publisher
-  (`custom-mac-host.py controller`, like the hub and the proxy: Linux never opens the shared mount). On the Mac it
+  (`custom-mac-host.py controller`, like the proxy: Linux never opens the shared mount). On the Mac it
   compiles the source with `clang` into the runtime's `mac-controller/OpenCode Custom Controller.app` (bundle
   identifier `local.opencode.custom`, signed with the persistent local certificate, so the server's TCC grants apply
   to it), swaps the app in and links `bin/mac-controller` to its executable, with explicit modes (`mac` processes
@@ -556,67 +551,6 @@ OrbStack machine `dev`, Ubuntu arm64; setup in `core-infra/opencode-mac`). Diffe
   It grants nothing a process of the same user lacks (that user owns the signing keychain, which has an empty
   password); other macOS users stay excluded by MacLock's UID check.
 - `custom:migrate` is macOS-only. Moving the runtime from the Mac: `core-infra/opencode-mac/opencode-migrate.sh`.
-
-#### Resources hub on the Mac
-
-Simulators, emulators and Chrome stay on the Mac, so the hub does too, as the LaunchAgent
-`local.opencode.resources-hub` (no parent, always running), and the Linux plugin runs in remote mode
-(`packages/plugin-app-custom/docs/resources.md`, "Remote hub"). Layout on the Mac, under
-`~/.local/share/opencode-resources-hub`: `releases/<commit>/{plugin,serve-sim}`, `current` (symlink), `state/`
-(`hub.json`, `resources.json`, `playwright-cli.json`) and `hub.log`.
-
-- **LaunchAgent.** `bun run custom:hub-plist` (or `resourcesHubPlist(macHome)` in `custom-release.ts`) prints it:
-  the Mac's `~/.local/share/opencode-custom-v2/bin/bun` runs `current/plugin/index.js --opencode-resources-hub`
-  with `OPENCODE_RESOURCES_HUB_STATE=<hub>/state`, `OPENCODE_RESOURCES_HUB_PORT=4179`,
-  `OPENCODE_SERVE_SIM=<hub>/current/serve-sim/…/serve-sim.js` and a Homebrew `PATH`; `RunAtLoad`, `KeepAlive`, log in
-  `<hub>/hub.log`. `core-infra/opencode-mac` installs it in `~/Library/LaunchAgents` (create `<hub>` first: launchd
-  does not create the log's directory).
-- **Publication.** After a successful Linux activation, if that plist exists (read through the mounted `/Users`),
-  activation copies the release's `plugin/` and `serve-sim/` to `<hub>/releases/<commit>`, points `current` at it
-  atomically, restarts the job with `mac launchctl kickstart -k gui/$(mac id -u)/local.opencode.resources-hub` and
-  keeps the three newest other copies. A failure is reported without undoing the activation; the already-active
-  shortcut does not publish.
-- **Server environment** (`manual.json` `environment` on Linux):
-  `OPENCODE_RESOURCES_HUB_REMOTE_INFO=/Users/<user>/.local/share/opencode-resources-hub/state/hub.json`,
-  `OPENCODE_RESOURCES_HUB_REMOTE_HOST=host.orb.internal`,
-  `OPENCODE_RESOURCES_HUB_PATH_MAP=/home/<user>/=/Users/<user>/OrbStack/dev/home/<user>/`.
-- **Mac shells.** `mac` does not pass Linux variables, so `~/.zshenv` on the Mac exports
-  `PLAYWRIGHT_MCP_CONFIG=~/.local/share/opencode-resources-hub/state/playwright-cli.json` for
-  `mac playwright-cli …`.
-- **Sandboxes never use it.** A Linux `custom-sandbox.ts` runs its own hub on the Mac (below, "Isolated source
-  development"). Tests reach a sandbox hub through `custom-sandbox.ts hub`, never through this `hub.json`.
-
-#### Second resources hub on the Mac (server in the host-6 container)
-
-The production server now runs in a Docker container on host-6, where Chrome runs too, so its hub stays local (a
-child of the server on `OPENCODE_RESOURCES_HUB_PORT=4179`, as on the Mac) and the Mac adds a hub of its own for
-simulators and emulators (`packages/plugin-app-custom/docs/resources.md`, "Mac hub"). That deployment is not the
-systemd runtime above: the container, its proxy and its environment live in `core-infra`
-(`opencode-docker/docker-compose.fork.yml`, service `opencode-svc`; the Mac side in `opencode-docker/mac-bridge`).
-This repository only defines the contract:
-
-- **Server environment**, in the `opencode-svc` service of that compose file (not `manual.json`):
-  `OPENCODE_RESOURCES_HUB_MAC_SOCKET=/run/mac-bridge/resources-hub.sock` and
-  `OPENCODE_RESOURCES_HUB_MAC_INFO_COMMAND=["mac","/bin/cat","/Users/alexandremartins/.local/share/opencode-resources-hub-linux/state/hub.json"]`;
-  no `REMOTE_*` variables. Without the socket variable the plugin behaves as before. Only one of the two, or a command
-  that is not a JSON array of strings, logs one warning naming the variable (`Resources.hubs`) and leaves the Mac hub
-  off; the plugin still loads.
-- **Hub LaunchAgent on the Mac**, `local.opencode.resources-hub-linux`: the Mac runtime's `bin/bun` runs
-  `~/.local/share/opencode-custom-v2/current/plugin/index.js --opencode-resources-hub` (with that release's
-  `serve-sim`) with `OPENCODE_RESOURCES_HUB_PORT=4181` and `OPENCODE_RESOURCES_HUB_STATE` =
-  `~/.local/share/opencode-resources-hub-linux/state` (`hub.json`, `resources.json`). It serves only the container's
-  server.
-- **Tunnel LaunchAgent on the Mac**, `com.alexandrem.mac-bridge-resources-hub` (a copy of the `mac` bridge's tunnel):
-  `ssh -R /srv/mac-bridge/resources-hub.sock:127.0.0.1:4181`, which the container sees as the Unix socket
-  `/run/mac-bridge/resources-hub.sock`. The container's proxy sends `/resources/mac/*` there with `/mac` removed, and
-  every other `/resources/*` to the local hub.
-- **Release and protocol.** The hub follows the release installed on the Mac (`current`), updated by `custom:update`
-  on the Mac, not by the container's; the hub publication above (`resourcesHubLabel`, `local.opencode.resources-hub`)
-  never touches it. When its `protocol` (`/admin/health`) differs from the container's plugin, the plugin treats it as
-  unavailable (it never restarts or shuts it down): the Mac's simulators and emulators disappear from the app until
-  both run releases with the same protocol.
-- **A sleeping Mac** only hides its simulators and emulators from the app; shells that do not use `mac` never wait for
-  it, and commands that do run with the "hub did not answer" warning while it is away.
 
 ### Isolated source development
 
@@ -644,12 +578,11 @@ For a reusable isolated instance from the current worktree, run from the reposit
 bun packages/cli/script/custom-sandbox.ts up
 bun packages/cli/script/custom-sandbox.ts status
 bun packages/cli/script/custom-sandbox.ts down
-bun packages/cli/script/custom-sandbox.ts hub   # writes <home>/resources-hub.json and prints its path
 ```
 
 The default is `http://127.0.0.1:4177`, tmux session `custom-sandbox-4177`, and
 `<os.tmpdir()>/opencode/custom-sandbox-4177` (canonicalized on macOS). Override with
-`--port` and `--home`; ports 4096, 4178 and 4179 (production's hub) are always refused. The sandbox's watch gateway listens on
+`--port` and `--home`; ports 4096, 4178 and 4179 (production's session resources) are always refused. The sandbox's watch gateway listens on
 `--watch-port` (default `0`, any free port, logged as `Watch gateway listening`); 4192, production's, is refused. Dependencies must already
 be installed. `up` builds the plugin, starts `custom-server.ts`, and waits for authenticated `/api/info`. The sandbox
 serves a web UI only when a Rune Web bundle was already built (`packages/desktop/target/web`, or `OPENCODE_WEB_DIR`);
@@ -660,9 +593,7 @@ The sandbox loads the plugin's `tsc` output (`packages/plugin-app-custom/dist`),
 which bundles `src` with Bun through `custom-plugin.ts` and embeds text imports. The package `build`
 therefore copies every non-TypeScript file under `src` beside the compiled modules
 (`script/copy-assets.ts`): `voice/voice.md`, imported `with { type: "text" }`, is the only one today,
-and new ones are covered without listing them. The sandbox keeps loading `dist` rather than a bundle
-because the resources hub then runs `hub/bin.js` and resolves `@expo/serve-sim` from the plugin's own
-dependencies; a bundle outside the release layout would need a copied serve-sim.
+and new ones are covered without listing them.
 
 A server whose plugin fails to load stays healthy with no custom RPC, tool or route. `up` therefore
 also waits up to 60 s for `custom.preferences/get` to answer, also on an already healthy sandbox.
@@ -670,22 +601,10 @@ When the plugin is listed as failed or never answers, it stops the sandbox and e
 pointing to `failed to load plugin` in the private `server.log`, so no test runs against a sandbox
 without the custom functions.
 
-**Resources hub.** A sandbox never uses production's hub: `up` drops every inherited `OPENCODE_RESOURCES_HUB_*`
-variable (the fixed port 4179 and the `REMOTE_*`/`PATH_MAP` that `manual.json` gives the Linux server).
-
-- **On the OrbStack Linux machine** (Linux with `mac`), simulators, emulators and Chrome live on the Mac, so the
-  sandbox gets its own hub there, started and stopped with it. `launch.ts` runs it in the foreground of `mac`
-  (signals reach it through the bridge, and killing the bridge ends it): the Mac runtime's
-  `~/.local/share/opencode-custom-v2/bin/bun` runs the worktree's built `packages/plugin-app-custom/dist/resources/hub/bin.js`
-  (read by the Mac through `~/OrbStack/dev`) with `OPENCODE_RESOURCES_HUB_PORT=0` (any free port) and its own state,
-  `/Users/<user>/.local/state/opencode-sandbox-hubs/<sandbox token>` (`hub.json`, `resources.json`, serve-sim records).
-  Log: `<home>/hub.log`. The server runs in remote mode against it (`REMOTE_INFO` read through `mac cat`,
-  `REMOTE_HOST=host.orb.internal`, the `/home/<user>/` path map). `up` waits up to 60 s for its `/admin/health` and
-  otherwise stops the sandbox with an error; `status` adds `hub: { mac, ready }`. `down` removes the Mac state only
-  after a clean hub exit (`hub.json` gone); after an abrupt one it keeps it, so the next `up` stops the serve-sim
-  helpers that hub left behind.
-- **Elsewhere** (macOS, plain Linux) the plugin starts a local hub in the sandbox's `xdg/state/opencode/resources-hub`,
-  as before.
+**Session resources.** A sandbox serves its own on any free port, never on production's 4179; the port of a ticket
+(`loopbackPort`) says which. Its browser resources live in its own state directory. It shows the rig's devices only when
+its environment declares it the hub (`OPENCODE_HUB=1`) or sets `OPENCODE_RESOURCES_RIG=1`; they are the real ones, so
+taking control there locks nothing for production's sessions.
 
 **Link between servers.** `up` also drops production's `OPENCODE_SUMMARY_HUB` and `OPENCODE_SUMMARY_HUB_PASSWORD` (the
 plugin's `docs/unified-summary.md`), so a sandbox never sends its sessions to production's hub. A test that needs the
@@ -694,14 +613,6 @@ link points one sandbox at another: `up --summary-hub http://127.0.0.1:<port>` o
 (`packages/plugin-app-custom/script/e2e-unified-summary.ts` does both). The sender presents its own password to the
 hub, as production's two servers share one: `up --password-from <the hub sandbox's home>` gives a new sandbox that
 sandbox's password instead of a random one.
-
-Test scripts reach the sandbox hub's admin API (to register a simulator, emulator or Chrome as an agent's resource)
-only through `custom-sandbox.ts hub --port … --home …`, which writes `<home>/resources-hub.json` (0600,
-`{ host, port, secret }`) and prints its path; use `host` for admin requests and for stream URLs (`ws://<host>:<loopbackPort>…`
-from a ticket). `test-resources.py`, `test-ios-simulator-resource.py`, `test-resources-android.py`,
-`test-subagent-capsule.py` and `test-chrome-resource.ts` do so. Create test simulators from a script that never
-prints their UDID or name: production's discovery registers any simulator named in a production session's shell
-command or output, so naming one there puts it in production's hub.
 
 The script discovers configuration/database paths through the installed `manual.json`,
 loads `environment.sh` privately, copies configuration without backups or service credentials,

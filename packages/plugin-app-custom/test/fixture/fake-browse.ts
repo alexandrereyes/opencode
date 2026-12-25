@@ -1,7 +1,8 @@
 import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
-import type { Entry } from "../../src/resources/adapters/types"
+import type { ChromeState } from "../../src/resources/adapters/chrome-browse"
+import type { Adapter, Entry, StreamSink } from "../../src/resources/adapters/types"
 import type { Resources } from "../../src/resources/rpc"
 
 /**
@@ -178,6 +179,30 @@ export function handoffEntry(
   return {
     ...browseEntry(meta, tabs),
     handoff: { id: "brw_1", sessionID: "ses_1", message: "Entre", since: 1 },
-    capabilities: { navigation: false, tabs: false, focus: true },
+    capabilities: { navigation: false, tabs: false, focus: true, control: true },
   }
+}
+
+/** Streams `entry` into `states` until the returned `stop`. */
+export function watch(adapter: Adapter, entry: Entry) {
+  const states: ChromeState[] = []
+  const frames: Uint8Array[] = []
+  const notices: string[] = []
+  const controller = new AbortController()
+  const sink: StreamSink = {
+    hello: () => undefined,
+    frame: (payload) => void frames.push(payload),
+    // The browse adapter publishes exactly `ChromeState`.
+    meta: (value) => void states.push(value as unknown as ChromeState),
+    notice: (message) => void notices.push(message),
+  }
+  const streaming = adapter.stream(entry, sink, controller.signal).catch((error: unknown) => error)
+  const until = async (condition: () => boolean) => {
+    const deadline = Date.now() + 5_000
+    while (!condition()) {
+      if (Date.now() > deadline) throw new Error(`timed out; last state ${JSON.stringify(states.at(-1))}`)
+      await Bun.sleep(10)
+    }
+  }
+  return { states, frames, notices, until, streaming, stop: () => controller.abort() }
 }

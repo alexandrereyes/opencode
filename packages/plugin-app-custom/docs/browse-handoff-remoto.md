@@ -43,7 +43,7 @@ longer reads that `_meta`, and every call lists and may use every agent tab and 
 tells agent tabs (`lent: false`) from the ones Alexandre lent (`lent: true`, the toolbar button). Listing the relay's
 tabs would now show any session every agent's tabs, the lent ones and the CLI's, so the resource holds its own:
 
-- **Its tabs** (`Entry.tabs`, in the hub, persisted with the resource, never in `Resources.Resource`): the tabs its
+- **Its tabs** (`Entry.tabs`, in the broker, persisted with the resource, never in `Resources.Resource`): the tabs its
   session's browse calls named (`tab`) or opened (the `tab` of `navigate` without `tab` and of `tabs new`), and the
   popups those opened: the relay's `tabs` list gives each tab's `opener` (browse reports the same tabs as a call's
   `newTabs`), and a popup joins the resource of the tab that opened it unless another holds it already. Tabs the
@@ -51,8 +51,8 @@ tabs would now show any session every agent's tabs, the lent ones and the CLI's,
   from before this revision holds the tab it followed.
 - **Chosen ids** (browse 0.1.2). `tabs new` with an `id` like `work-mail` opens a tab (or answers with the one that
   already has that id, without navigating it) and every tool takes that id as `tab`, as well as the integer. The plugin
-  registers the call's tab as named; the hub resolves a chosen id through the relay's `tabs` list (each entry's `id`)
-  to browse's integer, which is all `meta.targetID` and the hub keep (an id the relay does not list registers no tab).
+  registers the call's tab as named; the broker resolves a chosen id through the relay's `tabs` list (each entry's `id`)
+  to browse's integer, which is all `meta.targetID` and the broker keep (an id the relay does not list registers no tab).
 - **One resource per tab, the last user's.** When a session's call names a tab another resource holds, the tab moves
   to the caller's resource, which follows it; the other keeps the rest (and goes if it had no other). A tab shown in two
   resources would have two viewers driving one page and two locks for it, and Alexandre's control of one would not
@@ -61,7 +61,7 @@ tabs would now show any session every agent's tabs, the lent ones and the CLI's,
 - **The followed tab** (`meta.targetID`): the one the session's latest call used, while it is open; else the one of
   its tabs a call used last (`lastUsed` in the relay's list).
 
-Limits: the hub's probe reads the list every 5 s, so a popup joins its resource within that time unless the call that
+Limits: the broker's probe reads the list every 5 s, so a popup joins its resource within that time unless the call that
 opened it registers first (each registration probes at once). A tab closed and listed again soon after (a relay
 restart while the browser reconnects) may leave the resource if a probe ran in between; the session's next call on it
 brings it back. Since 0.1.2 a call naming a tab by its chosen id fails with `<id> is busy` while another call runs in
@@ -85,12 +85,12 @@ resource, also when no handoff waits.
   says `browse <tool>`, never its arguments), then `live`/`idle`; `user` while Alexandre holds control; `stopped` while
   the relay does not answer or no browser is connected to it.
 - **The tab**: the one the agent's latest call used (`meta.targetID`), while the relay still lists it; else the one of
-  the resource's tabs a call used last (the hub's probe, every 5 s: one `tabs` list for every browse resource). While a
-  handoff waits the agent's calls never move it off the handoff's tab (the hub keeps it).
+  the resource's tabs a call used last (the broker's probe, every 5 s: one `tabs` list for every browse resource). While a
+  handoff waits the agent's calls never move it off the handoff's tab (the broker keeps it).
 - **Removed** at once when a browser is connected and none of the resource's tabs is open (`gone`), also when another
   session took its last one. browse itself closes agent tabs no call used for a while (its `idleMinutes` setting, 15
   minutes by default; `keepOpen` tabs stay), so a resource nobody uses that long goes with them. Kept across server
-  restarts (the hub persists it, its tabs included, without `handoff`, `capabilities` and `machine`).
+  restarts (the broker persists it, its tabs included, without `handoff`, `capabilities` and `machine`).
 - **`capabilities`** `{ navigation: true, tabs: true, focus: true }` (`Resources.browseCapabilities`): see section 3.
 - **`machine`** (top-level): the Chrome's machine identity, as `handoff.machine` (section 4).
 
@@ -143,7 +143,7 @@ handoff waits on the resource, so an item without it (or an older server) offers
   same moment `custom.browser-handoffs` lists it), never before. The session's resource gets (or, when it had none yet,
   is created with) `handoff`, `capabilities` `{ navigation: false, tabs: false, focus: true }`, the handoff's message as
   `purpose` and the call's `tab` as `meta.targetID` (browse's integer; a chosen id is resolved, rev. 2026-11-22); the
-  hub first checks with the relay that the tab is open, else the handoff gets no resource. The tab joins the resource's
+  broker first checks with the relay that the tab is open, else the handoff gets no resource. The tab joins the resource's
   own and leaves any other's (section "Sessions and tabs"). An open stream moves to that tab and keeps going without an
   `end`.
   `rpc.custom.browser-handoffs.changed { sessionID }` and `rpc.custom.resources.changed { ids }` announce it.
@@ -171,7 +171,7 @@ handoff waits on the resource, so an item without it (or an older server) offers
 `Resources.Resource` has three optional fields for this (`resource.json`, `resource-session.json`):
 
 - `capabilities`: `{ navigation?: boolean, tabs?: boolean, focus?: boolean }`. For `navigation` and `tabs`,
-  **`false` means the hub refuses it** and absent means allowed, as on every resource. `focus` is the opposite: offered
+  **`false` means the broker refuses it** and absent means allowed, as on every resource. `focus` is the opposite: offered
   only when `true` (section 4). Present on browse resources only:
   - while a handoff waits, `{ navigation: false, tabs: false, focus: true }` (`Resources.handoffCapabilities`): the app
     hides the address bar, back, forward, reload and the tab list;
@@ -196,8 +196,8 @@ What the server enforces, whatever the app shows:
 | The handoff's locks only while it waits | `capabilities` and the viewer change back when it ends (section 2); control taken during the handoff is released by its end.                                         |
 | Only that session's tabs                | Rev. 2026-11-22: the relay lists every tab to all; the adapter shows and acts only on the resource's own (`Entry.tabs`), never another's, a lent one or the CLI's.   |
 | The tab's allowlist                     | Navigations, his and the page's own, stay under the tab's allowlist (enforced by browse).                                                                            |
-| Relay token                             | Read from browse's data directory per request, only inside the plugin and the hub's adapter; never logged, returned, put in `meta` or written to a new file.         |
-| Typed text                              | `text` inputs (passwords included) are never logged by the hub or the adapter; a failed `type` reports no relay message.                                             |
+| Relay token                             | Read from browse's data directory per request, only inside the plugin and the server's browse adapter; never logged, returned, put in `meta` or written to a new file.         |
+| Typed text                              | `text` inputs (passwords included) are never logged by the broker or the adapter; a failed `type` reports no relay message.                                             |
 | The agents while he controls it         | The session's browse calls, any session's call on the resource's tabs, and shell commands on them are refused (section 0).                                           |
 | The agents while a handoff waits        | Rev. 2026-12-04: any session's browse call that would act on the handoff's tab is refused; reading it is allowed (`browser-handoff.md`, "The plugin's own handoff"). |
 
@@ -217,7 +217,7 @@ browse (0.1.0 to 0.1.5) has no screencast and no CDP for clients, so the viewer 
   included). A scroll shows its end, not its motion.
 - **State** (`meta`, the same `ChromeState`): address, title and history (`navigation.canGoBack`/`canGoForward`) and
   the focused field come from `eval` in browse's isolated world, every 2 s while streaming and after each input; the
-  tab list is the relay's `tabs` narrowed to the resource's own (the hub tells the viewer when they change: a popup
+  tab list is the relay's `tabs` narrowed to the resource's own (the broker tells the viewer when they change: a popup
   joins, another session takes one). Field values are never read.
 - **Input**: a tap is `click { x, y }` in CSS pixels at the release point; a finger (or the Mac's mouse) that moves
   past 8 px scrolls the page with `scroll` (the opposite way, like a phone browser), or, when held 0.5 s before moving,
@@ -247,23 +247,21 @@ browse (0.1.0 to 0.1.5) has no screencast and no CDP for clients, so the viewer 
 ### Machine identity
 
 `machine` = lowercase hex SHA-256 of the UTF-8 bytes of `"opencode-browse-machine/v1\u0000"` + the Mac's
-`IOPlatformUUID` (trimmed, uppercased) (`src/resources/machine.ts`; vectors in `machine-identity.json`). The hub reads
+`IOPlatformUUID` (trimmed, uppercased) (`src/resources/machine.ts`; vectors in `machine-identity.json`). The broker reads
 its own `IOPlatformUUID` (`ioreg -rd1 -c IOPlatformExpertDevice`); the Mac app reads its own through IOKit
 (`IOPlatformExpertDevice` → `IOPlatformUUID`) and hashes it the same way.
 
-The plugin sets `machine` only when it can vouch that the tab's Chrome runs on the hub's Mac: the adapter reaches the
-relay on loopback (`meta.cdp` is `127.0.0.1`) **and** the relay accepts browsers on loopback only (the hub checks that
+The plugin sets `machine` only when it can vouch that the tab's Chrome runs on the server's Mac: the adapter reaches the
+relay on loopback (`meta.cdp` is `127.0.0.1`) **and** the relay accepts browsers on loopback only (the broker checks that
 the relay port refuses connections on the Mac's non-loopback addresses; browse's `hostname 0.0.0.0` makes it omit
 `machine`). Otherwise the field is absent and no Mac shows the button.
 
 Why this does not give false positives:
 
-- The identity is of the machine where the **hub and the relay** run, which is where the Chrome is, not of the server
-  the app talks to. When the server runs on the OrbStack Linux machine (`resources.md`, "Remote hub") the hub still
-  runs on the Mac, so the identity is the Mac's; a Mac app on another machine, reaching this server through WARP, the
+- The identity is of the machine where the **server and the relay** run, which is where the Chrome is. A Mac app on another machine, reaching this server through WARP, the
   4096 proxy or any tunnel, has another `IOPlatformUUID` and never matches.
 - `IOPlatformUUID` is stable across reboots, network changes and app reinstalls, unique per Mac, and identical for the
-  hub and the app on one Mac. The hash keeps the raw hardware UUID off the network while staying comparable.
+  server and the app on one Mac. The hash keeps the raw hardware UUID off the network while staying comparable.
 - It is not an authorization: the server trusts the app already. A wrong match could at most bring the app's own local
   Chrome forward; the `focus` action itself keeps every lock of section 3.
 
@@ -283,7 +281,7 @@ it needs no control ticket.
 ## 5. Compatibility
 
 - **Old app, new server**: unknown fields are ignored. The resource appears in the family's resource list like any
-  Chrome resource; opening it works, and the navigation controls it still shows are refused by the hub
+  Chrome resource; opening it works, and the navigation controls it still shows are refused by the broker
   (`error not_allowed`). Old apps show the `end` reason as a generic end.
 - **New app, old server**: no `resourceID`, no `capabilities`, no `handoff`: the app offers no remote action.
 - **Mac app with a server without `focus` or `machine`**: no "Abrir no Chrome"; the stage still shows the tab.
@@ -314,41 +312,36 @@ Compatible precisions found while implementing; none changes a schema.
   answers one `error not_allowed` and applies none of them.
 - **`ticket` for a resource that is gone answers `not_found`** for every kind; a `control` ticket without control still
   answers `failed`.
-- **Order at the start is not guaranteed.** The hub announces a new resource (`resources.changed`) on its own, so it may
+- **Order at the start is not guaranteed.** The broker announces a new resource (`resources.changed`) on its own, so it may
   arrive just before or just after the handoff's `browser-handoffs.changed`; the order at the end is (section 2).
 - **Only that tab, literally.** Tabs the page opens during the handoff (an OAuth popup) join the resource too (their
   `opener` is its tab), but the viewer stays on the handoff's tab until it ends. If the handoff's tab closes, the stream
   ends with an error and the resource may show `state: "stopped"` for a moment before its end arrives with
   `handoff_failed`.
-- **Where things run.** The plugin registers the handoff through the hub's upsert with `meta { cdp: <relay endpoint>,
+- **Where things run.** The plugin registers the handoff with the server's resources broker, in memory, with `meta { cdp: <relay endpoint>,
 browse: <owner>, targetID: <tab> }`, `capabilities` and `handoff`. The relay endpoint is browse's own resolution:
   `OPENCODE_BROWSER_PORT`, else the port a live relay recorded in `<state>/relays/19988/relay.json` (a relay that found
-  19988 taken moves to 19990–19997), else 19988. The hub asks the Chrome adapter to confirm the tab (the relay's
-  `tabs`, by integer or chosen id, rev. 2026-11-22) and refuses the registration without it; it computes
-  `handoff.machine` and keeps `handoff`, `capabilities` and `machine` in memory only. At the end it calls
-  `POST /admin/resources/<id>/end { reason }`, emits `browser-handoffs.changed` with `ended`, then
-  `POST /admin/announce`. A hub from before this contract ignores `handoff`; the plugin then removes what it registered
-  and gives the handoff no `resourceID`.
+  19988 taken moves to 19990–19997), else 19988. The broker confirms the tab with the relay (by
+  integer or chosen id, rev. 2026-11-22) and refuses the registration without it; it computes `handoff.machine` and keeps
+  `handoff`, `capabilities` and `machine` in memory only. At the end the plugin ends the resource's viewers, emits
+  `browser-handoffs.changed` with `ended`, then announces the resources' change.
 - **The session's resource** (`src/resources/browse.ts`) is registered with the same `meta` (with the call's tab, when
-  it names or opens one: as `targetID`, browse's integer or a chosen id, which the hub resolves through the adapter's
-  `identify`), `used` and an activity. The hub adds the tab to the resource's `tabs`, takes it from any other browse
+  it names or opens one: as `targetID`, browse's integer or a chosen id, which the broker resolves through the relay), `used` and an activity. The broker adds the tab to the resource's `tabs`, takes it from any other browse
   resource, and its probe (one `tabs` list for all of them) drops the tabs that closed, adds popups and confirms the
   followed tab or picks another; a registration made while a probe runs is kept (the probe's answer for that resource
-  only removes what was there when it started, and the registration's own probe checks its tab). `GET /admin/locks`
-  gives each browse resource's `tabs`, for the plugin's refusal. When the tab, the tabs or the locks change on a
-  resource being streamed, the hub calls the adapter's `update`, which moves the stream without ending it. The plugin's
+  only removes what was there when it started, and the registration's own probe checks its tab). A lock carries its browse resource's `tabs`, for the plugin's refusal. When the tab, the tabs or the locks change on a
+  resource being streamed, the stream moves without ending. The plugin's
   refusal runs in `execute.before` ahead of the handoff tracking, so a refused call never records a handoff.
 - **No owner header** (rev. 2026-11-22). The relay ignores `OpenCode-Browser-Owner` since browse 0.1.1, so the adapter
   no longer sends it; it lists and acts on tabs by browse's integer only.
 - **Relay token.** Read per request from where browse keeps it (`OPENCODE_BROWSER_HOME`, else `$XDG_DATA_HOME/browse`,
   else `~/.local/share/browse`; `OPENCODE_BROWSE_RELAY_TOKEN_FILE` names the file, for sandboxes whose XDG directories
-  are their own). It goes only into the `authorization` header. The hub never sends its process ID
-  (`OpenCode-Browser-Client-Pid`): browse would then keep a managed relay alive as long as the hub lives.
-- **The hub's log stays empty** (`<state>/resources-hub/hub.log`) unless something fails: it logs no routine events,
-  and never inputs.
+  are their own). It goes only into the `authorization` header. The broker never sends its process ID
+  (`OpenCode-Browser-Client-Pid`): browse would then keep a managed relay alive as long as the server lives.
+- **Nothing is logged** unless something fails, and never inputs.
 - **End to end**: `script/browse-relay-check.ts` runs a real browse relay (0.1.5 and 0.3.0 both pass, 2026-12-04) in a
   temporary home on its own port (never 19988), a headless Chromium with the unpacked extension paired through
-  `relay-pairing.json`, a local login page, and the real hub with the real Chrome adapter behind the plugin's real hooks
+  `relay-pairing.json`, a local login page, and the real broker with the real browse adapter behind the plugin's real hooks
   for two simulated sessions (one with a chosen tab id): each resource holds only its own tabs, a call of one session on
   the other's tab is refused while Alexandre controls it, `screenshot` latency and the stream's frame rate are
   measured, and the plugin's `handoff` is exercised whole: the relay lists no handoff for the tab, another session's

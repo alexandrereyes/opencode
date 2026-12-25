@@ -1,24 +1,19 @@
 import { afterEach, describe, expect, test } from "bun:test"
-import http2 from "node:http2"
-import { connect } from "../src/resources/adapters/android-grpc"
 import type { Adapter, StreamSink } from "../src/resources/adapters/types"
-import { createHub } from "../src/resources/hub/hub"
+import { createBroker } from "../src/resources/broker"
 import { makeInputQueue } from "../src/resources/hub/input-queue"
 import { ResourceProtocol } from "../src/resources/protocol"
 
-const udid = "4D3C2B1A-0000-4000-8000-00000000D311"
 const closers: (() => unknown)[] = []
 afterEach(() => closers.splice(0).forEach((close) => close()))
 
-/** A hub whose adapter hands its sink to the test, so the test decides when frames appear. */
-function serve() {
+/** A broker whose adapter hands its sink to the test, so the test decides when frames appear. */
+async function serve() {
   const sinks: StreamSink[] = []
   const started = { count: 0 }
   const inputs: ResourceProtocol.Input[] = []
   const gate = { open: Promise.resolve() }
   const adapter: Adapter = {
-    kind: "ios-simulator",
-    probe: async (entries) => new Map(entries.map((entry) => [entry.id, { status: "running" as const }])),
     snapshot: async () => ({ mime: "image/jpeg", data: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]) }),
     stream: async (_entry, sink, signal) => {
       started.count++
@@ -31,20 +26,15 @@ function serve() {
       inputs.push(event)
     },
   }
-  const hub = createHub({
-    adapters: { "ios-simulator": adapter, "android-emulator": adapter, chrome: adapter },
-    secret: "delivery-secret",
-  })
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: hub.fetch, websocket: hub.websocket })
-  closers.push(() => server.stop(true), hub.close)
-  const resource = hub.upsert({ kind: "ios-simulator", meta: { kind: "ios-simulator", udid } })
-  const url = (capability: "view" | "control", action = "stream", scheme = "ws") =>
-    `${scheme}://127.0.0.1:${server.port}/resources/${encodeURIComponent(resource.id)}/${action}?ticket=${hub.ticket(resource.id, capability)?.ticket}`
-  const admin = (route: string) =>
-    fetch(`http://127.0.0.1:${server.port}${route}`, { headers: { authorization: "Bearer delivery-secret" } }).then(
-      (response) => response.json(),
-    )
-  return { hub, resource, sinks, started, inputs, gate, url, admin }
+  const broker = createBroker({ browse: adapter, machine: async () => undefined })
+  closers.push(broker.close)
+  await broker.start({ port: 0 })
+  const resource = await broker.upsert({ kind: "chrome", meta: { kind: "chrome", browse: "entrega" } })
+  const url = (capability: "view" | "control", action = "stream", scheme = "ws") => {
+    const ticket = broker.ticket(resource.id, capability)
+    return `${scheme}://127.0.0.1:${ticket.loopbackPort}${ticket.path}/${action}?ticket=${ticket.ticket}`
+  }
+  return { broker, resource, sinks, started, inputs, gate, url }
 }
 
 /** A JPEG-shaped payload whose first bytes number it, `size` bytes long. */
@@ -87,7 +77,7 @@ function client(url: string, options: { acknowledge?: boolean } = {}) {
 
 describe("frame delivery", () => {
   test("an acknowledging viewer gets at most three frames in flight, then the newest one", async () => {
-    const hub = serve()
+    const hub = await serve()
     const slow = client(hub.url("view"), { acknowledge: true })
     const fast = client(hub.url("view"))
     await Promise.all([slow.opened, fast.opened])
@@ -104,14 +94,14 @@ describe("frame delivery", () => {
     await slow.until(() => slow.frames.length === 4)
     expect(number(slow.frames[3]!)).toBe(20)
     expect(fast.frames.map(number)).toEqual(Array.from({ length: 20 }, (_, index) => index + 1))
-    const streams = await hub.admin("/admin/streams")
-    expect(streams.streams[0].viewers).toContainEqual(expect.objectContaining({ acknowledging: true, replaced: 16 }))
+    const streams = hub.broker.streams()
+    expect(streams[0]!.viewers).toContainEqual(expect.objectContaining({ acknowledging: true, replaced: 16 }))
     slow.ws.close()
     fast.ws.close()
   })
 
   test("the last frame after a burst still arrives when the viewer catches up", async () => {
-    const hub = serve()
+    const hub = await serve()
     const viewer = client(hub.url("view"), { acknowledge: true })
     await viewer.opened
     await viewer.until(() => hub.sinks.length === 1)
@@ -129,17 +119,17 @@ describe("frame delivery", () => {
   })
 
   test("upgrading the socket to control keeps the stream, and the stream outlives a reconnect", async () => {
-    const hub = serve()
+    const hub = await serve()
     const viewer = client(hub.url("view"))
     await viewer.opened
     await viewer.until(() => hub.sinks.length === 1)
     hub.sinks[0]!.frame(payload(1))
     await viewer.until(() => viewer.frames.length === 1)
     expect(viewer.texts[0]).toMatchObject({ type: "features", ack: true, auth: true })
-    const taken = await hub.hub.control(hub.resource.id, "take")
-    viewer.ws.send(JSON.stringify({ type: "auth", ticket: hub.hub.ticket(hub.resource.id, "control")?.ticket }))
+    const taken = await hub.broker.control(hub.resource.id, "take")
+    viewer.ws.send(JSON.stringify({ type: "auth", ticket: hub.broker.ticket(hub.resource.id, "control").ticket }))
     await viewer.until(() => viewer.texts.some((text) => text.type === "control" && text.mine === true))
-    expect(taken?.token).toBeDefined()
+    expect(taken.token).toBeDefined()
     viewer.ws.send(JSON.stringify({ type: "input", events: [{ type: "key", key: "Enter" }] }))
     await viewer.until(() => hub.inputs.length === 1)
     viewer.ws.close()
@@ -153,7 +143,7 @@ describe("frame delivery", () => {
   })
 
   test("MJPEG holds back by bytes and serves the newest part once the client reads", async () => {
-    const hub = serve()
+    const hub = await serve()
     // Bun sends the response head with the first part, so start the request before frames exist.
     const responding = fetch(hub.url("view", "stream", "http"))
     await new Promise<void>((resolve) => {
@@ -166,8 +156,8 @@ describe("frame delivery", () => {
     const response = await responding
     expect(response.headers.get("cache-control")).toBe("no-store, no-transform")
     expect(response.headers.get("x-accel-buffering")).toBe("no")
-    const streams = await hub.admin("/admin/streams")
-    const viewer = streams.streams[0].viewers[0]
+    const streams = hub.broker.streams()
+    const viewer = streams[0]!.viewers[0]!
     expect(viewer.bytes).toBeLessThan(1_000_000)
     expect(viewer.replaced).toBeGreaterThan(1_400)
     const reader = response.body!.getReader()
@@ -240,10 +230,10 @@ describe("input queue", () => {
   })
 
   test("nothing runs after control is given back, and fingers still down are lifted first", async () => {
-    const hub = serve()
+    const hub = await serve()
     const gate = Promise.withResolvers<void>()
     hub.gate.open = gate.promise
-    const taken = await hub.hub.control(hub.resource.id, "take")
+    const taken = await hub.broker.control(hub.resource.id, "take")
     const control = client(hub.url("control"))
     await control.opened
     control.ws.send(
@@ -256,12 +246,12 @@ describe("input queue", () => {
         ],
       }),
     )
-    await control.until(() => hub.hub.locks.size === 1)
+    await control.until(() => hub.broker.locks().length === 1)
     await Bun.sleep(30)
-    const released = hub.hub.control(hub.resource.id, "release")
+    const released = hub.broker.control(hub.resource.id, "release")
     gate.resolve()
     await released
-    expect(taken?.token).toBeDefined()
+    expect(taken.token).toBeDefined()
     // The `began` in flight finished, everything queued behind it was dropped, and the finger was lifted.
     expect(hub.inputs).toEqual([
       { type: "touch", phase: "began", x: 0.1, y: 0.2 },
@@ -270,36 +260,5 @@ describe("input queue", () => {
     await Bun.sleep(30)
     expect(hub.inputs).toHaveLength(2)
     control.ws.close()
-  })
-})
-
-describe("emulator gRPC", () => {
-  test("a unary call succeeds only on grpc-status 0 and fails on error trailers or HTTP errors", async () => {
-    const server = http2.createServer()
-    server.on("stream", (stream, headers) => {
-      const method = String(headers[":path"]).split("/").at(-1)
-      if (method === "http") return stream.respond({ ":status": 503 }, { endStream: true })
-      stream.respond({ ":status": 200, "content-type": "application/grpc" }, { waitForTrailers: true })
-      stream.on("wantTrailers", () =>
-        stream.sendTrailers(
-          method === "ok"
-            ? { "grpc-status": "0" }
-            : method === "silent"
-              ? { "x-trailer": "1" }
-              : { "grpc-status": "13", "grpc-message": "boom" },
-        ),
-      )
-      stream.end(Uint8Array.from([0, 0, 0, 0, 2, 8, 7]))
-    })
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
-    closers.push(() => server.close())
-    const port = (server.address() as { port: number }).port
-    const connection = connect({ port })
-    closers.push(connection.close)
-    expect([...(await connection.unary("ok", new Uint8Array(0)))]).toEqual([8, 7])
-    const failure = (method: string) => connection.unary(method, new Uint8Array(0)).then(() => "resolved", String)
-    expect(await failure("fail")).toContain("status 13: boom")
-    expect(await failure("http")).toContain("HTTP 503")
-    expect(await failure("silent")).toContain("without a status")
   })
 })

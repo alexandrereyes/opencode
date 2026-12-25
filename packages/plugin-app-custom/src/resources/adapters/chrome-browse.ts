@@ -11,11 +11,10 @@ import {
   tabNumber,
   type BrowseTab,
 } from "./browse-relay.js"
-import { decodeFocus, focusScript, normalizeURL, type ChromeState, type Focus } from "./chrome-page.js"
-import type { Entry, Image, Probe, StreamSink } from "./types.js"
+import type { Adapter, Entry, Image, Probe, StreamSink } from "./types.js"
 
 /**
- * The Chrome adapter's browse mode (`docs/browse-handoff-remoto.md`, rev. 2026-11-22): an OpenCode session's tabs in
+ * The adapter of browse resources (`docs/browse-handoff-remoto.md`, rev. 2026-11-22): an OpenCode session's tabs in
  * Alexandre's own Chrome, reached through browse 0.1.5's relay. browse gives clients no CDP, so everything goes through
  * its tools, the same the agent calls: `tabs` for liveness and the tab list, `screenshot` for frames (polled: there is
  * no screencast), `click`, `drag`, `scroll`, `press`, `type` and `navigate` for input, and `eval` in browse's isolated
@@ -71,6 +70,76 @@ const PageState = Schema.Struct({
   focus: Schema.Unknown,
 })
 const Size = Schema.Tuple([Schema.Number, Schema.Number])
+
+export type Field =
+  | "text"
+  | "multiline"
+  | "password"
+  | "email"
+  | "username"
+  | "url"
+  | "tel"
+  | "number"
+  | "search"
+  | "one-time-code"
+
+/** What the viewer needs to show the right keyboard. Never includes the field's value. */
+export interface Focus {
+  readonly editable: boolean
+  readonly field?: Field
+}
+
+export interface Tab {
+  readonly id: string
+  readonly title: string
+  readonly url: string
+}
+
+/** `meta` payload of the stream; the viewer replaces its state with each one. */
+export interface ChromeState {
+  readonly url: string
+  readonly title: string
+  readonly canGoBack: boolean
+  readonly canGoForward: boolean
+  readonly targetID: string
+  readonly tabs: readonly Tab[]
+  readonly focus: Focus
+  /** Counts taps that landed on an editable field, so the viewer reopens its keyboard on the same field. */
+  readonly editTaps: number
+  /** CSS pixels of the mirrored viewport. */
+  readonly viewport?: { readonly width: number; readonly height: number }
+}
+
+/** Runs in the page: classifies the focused editable element (through shadow roots and same-origin frames). */
+const focusScript = `(() => {
+  const classify = (element) => {
+    if (element.isContentEditable) return { editable: true, field: "multiline" }
+    if (element.tagName === "TEXTAREA") return element.disabled || element.readOnly ? { editable: false } : { editable: true, field: "multiline" }
+    if (element.tagName !== "INPUT" || element.disabled || element.readOnly) return { editable: false }
+    const type = (element.type || "text").toLowerCase()
+    if (["button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit"].includes(type)) return { editable: false }
+    const auto = (element.getAttribute("autocomplete") || "").toLowerCase()
+    if (type === "password" || /(current|new)-password/.test(auto)) return { editable: true, field: "password" }
+    if (/one-time-code/.test(auto)) return { editable: true, field: "one-time-code" }
+    if (/username/.test(auto)) return { editable: true, field: "username" }
+    if (type === "email" || /email/.test(auto)) return { editable: true, field: "email" }
+    if (["url", "tel", "number", "search"].includes(type)) return { editable: true, field: type }
+    return { editable: true, field: "text" }
+  }
+  let element = document.activeElement
+  for (let depth = 0; element && depth < 16; depth++) {
+    if (element.shadowRoot && element.shadowRoot.activeElement) { element = element.shadowRoot.activeElement; continue }
+    if (element.tagName === "IFRAME" || element.tagName === "FRAME") {
+      let inner = null
+      try { inner = element.contentDocument && element.contentDocument.activeElement } catch {}
+      if (!inner) return { editable: true, field: "text" }
+      element = inner
+      continue
+    }
+    break
+  }
+  return element ? classify(element) : { editable: false }
+})()`
 
 /** Runs in browse's isolated world: what the viewer shows besides the frame. `navigation` knows both directions. */
 const stateScript = `(() => {
@@ -159,7 +228,8 @@ const kept = (tab: ListedTab): BrowseTab => ({
   ...(tab.group === undefined ? {} : { group: tab.group }),
 })
 
-export function makeBrowseView() {
+/** The browse resources' adapter. */
+export function makeBrowseAdapter() {
   const views = new Map<string, View>()
 
   const viewOf = (entry: Entry) => {
@@ -191,7 +261,7 @@ export function makeBrowseView() {
     return listed.tabs
   }
 
-  /** The listed tabs the resource holds; the hub adds popups (`probe`) and tells the view (`update`). */
+  /** The listed tabs the resource holds; the broker adds popups (`probe`) and tells the view (`update`). */
   const mine = (view: View, listed: readonly ListedTab[]) => {
     const held = new Set([
       ...heldTabs(view.entry).map((item) => item.tab),
@@ -351,7 +421,7 @@ export function makeBrowseView() {
   }
 
   const navigate = async (view: View, event: Extract<Input, { type: "navigate" }>) => {
-    // The hub refuses these first (`capabilities`); a handoff's tab never leaves its page from the viewer.
+    // The broker refuses these first (`capabilities`); a handoff's tab never leaves its page from the viewer.
     if (handoffLocked(view.entry)) throw new Error("not_allowed")
     if (event.action === "tab") {
       const target = view.tabs.find((tab) => String(tab.tab) === event.target)
@@ -390,6 +460,8 @@ export function makeBrowseView() {
     })
 
   return {
+    kind: "chrome",
+
     /**
      * One `tabs` list per probe for every browse resource: each keeps the listed tabs it holds and the popups they
      * opened, and follows one of them.
@@ -504,7 +576,7 @@ export function makeBrowseView() {
             view.stale = true
           }
           view.viewport = { width: frame.width / frame.scale, height: frame.height / frame.scale }
-          // An unchanged page is not sent again: viewers keep the last frame, and a joining one gets it from the hub.
+          // An unchanged page is not sent again: viewers keep the last frame, and a joining one gets it from the broker.
           if (!previous || !same(previous, frame.data)) {
             previous = frame.data
             sink.frame(frame.data, { keyframe: true, capturedAt: at })
@@ -592,16 +664,7 @@ export function makeBrowseView() {
     async forget(entry: Entry) {
       views.delete(entry.id)
     },
-
-    /**
-     * browse (0.1.0 to 0.1.5) brings no tab to the front (its `bringToFront` does nothing): `failed`, so the Mac app
-     * selects the tab itself through Chrome's AppleScript, as it does for any failure but `not_found`, `unsupported`
-     * and `gone`.
-     */
-    async focus() {
-      throw new Error("O browse não traz abas para a frente; o app seleciona a aba no Chrome.")
-    },
-  }
+  } satisfies Adapter
 }
 
 /** `press` takes "Control+Shift+K"-style combos with DOM key names. */
@@ -615,3 +678,32 @@ const round = (value: number) => Math.round(value * 10) / 10
 const same = (a: Uint8Array, b: Uint8Array) =>
   a.byteLength === b.byteLength &&
   Buffer.from(a.buffer, a.byteOffset, a.byteLength).equals(Buffer.from(b.buffer, b.byteOffset, b.byteLength))
+
+/** Normalizes what the viewer typed into the address bar. */
+function normalizeURL(input: string) {
+  const value = input.trim()
+  if (/^[a-z][a-z0-9+.-]*:/i.test(value) && !/^[^/:]+:\d+/.test(value)) return value
+  const local = /^(localhost|127\.|\[::1\]|0\.0\.0\.0|10\.|192\.168\.|[^/:]+\.local\b)/i.test(value)
+  return `${local ? "http" : "https"}://${value}`
+}
+
+const fields = new Set<string>([
+  "text",
+  "multiline",
+  "password",
+  "email",
+  "username",
+  "url",
+  "tel",
+  "number",
+  "search",
+  "one-time-code",
+])
+
+function decodeFocus(value: unknown): Focus {
+  if (typeof value !== "object" || value === null || !("editable" in value) || value.editable !== true)
+    return { editable: false }
+  const field = "field" in value && typeof value.field === "string" && fields.has(value.field) ? value.field : "text"
+  // `fields` holds exactly the `Field` literals.
+  return { editable: true, field: field as Field }
+}

@@ -99,7 +99,7 @@ This applies on every machine, the Mac included.
   `browse_demonstrate`, `browse.demonstrate`; `detect.ts`). The message is the call's `message`, whitespace collapsed
   and clipped to 1000 characters (rev. 2026-11-17, was 120: the apps' card and Resolver show the whole instruction;
   the Live Activity and the push clip their copies to 120); without one, `Conclua a etapa no navegador e clique em Continue` (`Demonstre o fluxo…`
-  for `demonstrate`). Its `tab` (browse's integer, or since rev. 2026-11-22 a chosen id like `work-mail`, which the hub
+  for `demonstrate`). Its `tab` (browse's integer, or since rev. 2026-11-22 a chosen id like `work-mail`, which the broker
   resolves to the integer) is where the resource of `browse-handoff-remoto.md` shows it.
 - It **waits** once it has run for 3 s (`limits.graceMs`, the permission alert delay), unless it ended before.
 - It **ends** on `execute.after` (same input object, or the same message and tab in the same tool part when a hook

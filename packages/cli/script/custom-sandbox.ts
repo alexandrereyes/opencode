@@ -27,7 +27,7 @@ const args = parseArgs({
 })
 const action = args.positionals[0] ?? "status"
 const port = Number(args.values.port)
-// 4179 is production's resources hub; OrbStack forwards the Linux machine's loopback ports to the Mac's.
+// 4179 serves production's session resources; OrbStack forwards the Linux machine's loopback ports to the Mac's.
 if (!Number.isInteger(port) || port < 1024 || port > 65535 || [4096, 4178, 4179].includes(port))
   throw new Error("Choose a non-production port between 1024 and 65535 (never 4096, 4178 or 4179)")
 const watchPort = Number(args.values["watch-port"])
@@ -40,14 +40,12 @@ if (
   throw new Error(
     "Choose a sandbox watch gateway port other than 4096, 4178, 4179, 4192 and the server port (0 = any free port)",
   )
-if (!["up", "down", "status", "hub"].includes(action))
-  throw new Error("Usage: custom-sandbox.ts up|down|status|hub [--port N] [--home PATH]")
+if (!["up", "down", "status"].includes(action))
+  throw new Error("Usage: custom-sandbox.ts up|down|status [--port N] [--home PATH]")
 const home = path.resolve(
   args.values.home ?? path.join(await realpath(os.tmpdir()), "opencode", `custom-sandbox-${port}`),
 )
 const session = `custom-sandbox-${port}`
-// OrbStack's name for the Mac, whose loopback serves the sandbox hub.
-const hubHost = "host.orb.internal"
 const url = `http://127.0.0.1:${port}`
 const marker = Bun.file(path.join(home, "sandbox.json"))
 type Owner = { format: 1; home: string; port: number; token: string; source: string }
@@ -57,7 +55,6 @@ if (owner && (owner.format !== 1 || owner.home !== home || owner.port !== port))
 
 if (action === "status") {
   const info = await health()
-  const hub = owner && macHub(owner)
   console.log(
     JSON.stringify(
       {
@@ -66,7 +63,6 @@ if (action === "status") {
         url,
         home,
         session,
-        ...(hub ? { hub: { mac: hub.state, ready: await hubReady(owner) } } : {}),
       },
       null,
       2,
@@ -76,27 +72,14 @@ if (action === "status") {
 if (action === "down") {
   if (!owner) throw new Error("No sandbox ownership record; refusing to stop anything")
   await stop(owner)
-  const hub = macHub(owner)
-  if (hub) await removeHubState(hub)
   console.log(`Stopped ${session}; preserved ${home}`)
 }
 if (action === "up") await up()
-if (action === "hub") {
-  // Test scripts reach the sandbox hub's admin API through this file, never through production's hub.
-  if (!owner || !(await health())) throw new Error("The sandbox is not running")
-  const file = path.join(home, "resources-hub.json")
-  const access = await hubAccess(owner)
-  if (!access) throw new Error("The sandbox resources hub is not running")
-  await privateFile(file, JSON.stringify(access))
-  console.log(file)
-}
-
 async function up() {
   if (await health()) {
     if (!owner || !(await owned(owner))) throw new Error("Port is healthy but is not owned by this sandbox")
     await requirePlugin(owner)
-    await requireHub(owner)
-    return report(owner)
+    return report()
   }
   if (await listening()) throw new Error(`Port ${port} is occupied; refusing to touch its process`)
   if (await hasSession())
@@ -151,34 +134,14 @@ async function up() {
         2,
       ),
     )
-    const hub = macHub(identity)
     const runtime = {
       ...environment,
-      // No production hub setting is inherited: neither its fixed port (4179) nor the remote hub on the Mac that
-      // `manual.json` points a Linux server to. The sandbox uses its own hub (`macHub`), or the plugin starts a
-      // local one in the sandbox's state directory on any free port.
-      ...Object.fromEntries(
-        Object.keys(environment)
-          .filter((name) => name.startsWith("OPENCODE_RESOURCES_HUB_"))
-          .map((name) => [name, undefined]),
-      ),
+      // Never production's fixed port (4179): the sandbox serves its session resources on any free one.
+      OPENCODE_RESOURCES_HUB_PORT: "0",
       // Never production's link: a sandbox must not send its sessions to production's hub, nor carry its password.
       OPENCODE_SUMMARY_HUB: args.values["summary-hub"],
       OPENCODE_SUMMARY_HUB_PASSWORD: undefined,
       OPENCODE_PRIVATE_ENV_COMMAND: undefined,
-      ...(hub
-        ? {
-            OPENCODE_RESOURCES_HUB_REMOTE_INFO: `${hub.state}/hub.json`,
-            // Read on the Mac: opening /Users from Linux goes through virtio-fs and can hang the machine.
-            OPENCODE_RESOURCES_HUB_REMOTE_INFO_COMMAND: JSON.stringify([
-              hub.bridge,
-              "/mnt/mac/bin/cat",
-              `/mnt/mac${hub.state}/hub.json`,
-            ]),
-            OPENCODE_RESOURCES_HUB_REMOTE_HOST: hubHost,
-            OPENCODE_RESOURCES_HUB_PATH_MAP: `${os.homedir()}/=${hub.mount}${os.homedir()}/`,
-          }
-        : {}),
       OPENCODE_CUSTOM_HOME: home,
       OPENCODE_CUSTOM_COMMIT: commit,
       OPENCODE_CUSTOM_PORT: String(port),
@@ -205,32 +168,15 @@ async function up() {
     // OPENCODE_WEB_DIR); otherwise it answers the API, which is what the native apps use.
     console.log("Building the custom plugin…")
     await run([process.execPath, "run", "build"], path.join(source, "packages/plugin-app-custom"))
-    // The hub runs in the foreground of `mac`: signals reach it through the bridge, and it ends with the bridge.
-    const hubCommand = hub && [
-      hub.bridge,
-      "env",
-      `OPENCODE_RESOURCES_HUB_STATE=${hub.state}`,
-      "OPENCODE_RESOURCES_HUB_PORT=0",
-      "PATH=/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
-      `/mnt/mac${hub.bun}`,
-      path.join(source, "packages/plugin-app-custom/dist/resources/hub/bin.js"),
-    ]
     await privateFile(
       path.join(home, "launch.ts"),
       [
         'const env = await Bun.file(new URL("./environment.json", import.meta.url)).json()',
         `const log = Bun.file(${JSON.stringify(path.join(home, "server.log"))})`,
-        `const hubLog = Bun.file(${JSON.stringify(path.join(home, "hub.log"))})`,
-        `const hubCommand = ${JSON.stringify(hubCommand ?? null)}`,
-        'const hub = hubCommand ? Bun.spawn(hubCommand, { stdin: "ignore", stdout: hubLog, stderr: hubLog }) : undefined',
         `const child = Bun.spawn(${JSON.stringify([process.execPath, path.join(source, "packages/cli/script/custom-server.ts")])}, { cwd: ${JSON.stringify(source)}, env, stdin: "ignore", stdout: log, stderr: log })`,
-        "const forward = (signal) => { child.kill(signal); hub?.kill(signal) }",
-        'process.on("SIGINT", () => forward("SIGINT"))',
-        'process.on("SIGTERM", () => forward("SIGTERM"))',
-        "const code = await child.exited",
-        'hub?.kill("SIGTERM")',
-        "await hub?.exited",
-        "process.exit(code)",
+        'process.on("SIGINT", () => child.kill("SIGINT"))',
+        'process.on("SIGTERM", () => child.kill("SIGTERM"))',
+        "process.exit(await child.exited)",
       ].join("\n"),
     )
     // Let the real server create/migrate its schema before copying only credentials.
@@ -246,8 +192,7 @@ async function up() {
       await start(identity)
     }
     await requirePlugin(identity)
-    await requireHub(identity)
-    report(identity)
+    report()
   } finally {
     await rm(path.join(home, ".up-lock"), { recursive: true, force: true })
   }
@@ -449,102 +394,6 @@ function quote(value: string) {
   return `'${value.replaceAll("'", "'\\''")}'`
 }
 
-function report(identity: Owner) {
-  const hub = macHub(identity)
-  console.log(
-    `Ready: ${url}\nHome: ${home}\ntmux: ${session}\nPassword file: ${path.join(home, "password")}` +
-      (hub ? `\nResources hub (Mac): ${hub.state}` : ""),
-  )
-}
-
-/**
- * On the OrbStack Linux machine simulators, emulators and Chrome live on the Mac, so the sandbox runs its own hub
- * there: the worktree's built hub (`dist/resources/hub/bin.js`, read by the Mac through OrbStack's mount) with the
- * Mac runtime's Bun, its state under `~/.local/state/opencode-sandbox-hubs/<sandbox token>` and any free port. It
- * never shares production's hub (4179, `~/.local/share/opencode-resources-hub`). Elsewhere (macOS, plain Linux) the
- * plugin starts a local hub in the sandbox's own state directory instead.
- */
-function macHub(identity: Owner) {
-  const bridge = process.platform === "linux" ? Bun.which("mac") : null
-  if (!bridge) return
-  const user = os.userInfo().username
-  return {
-    bridge,
-    state: `/Users/${user}/.local/state/opencode-sandbox-hubs/${identity.token}`,
-    bun: `/Users/${user}/.local/share/opencode-custom-v2/bin/bun`,
-    // Where the Mac sees this machine's files, for the hub's working-directory map.
-    mount: `/Users/${user}/OrbStack/dev`,
-  }
-}
-type MacHub = NonNullable<ReturnType<typeof macHub>>
-
-async function onMac(hub: MacHub, args: string[]) {
-  const child = Bun.spawn([hub.bridge, ...args], {
-    cwd: os.homedir(),
-    stdin: "ignore",
-    stdout: "pipe",
-    stderr: "ignore",
-    timeout: 15_000,
-  })
-  const [output, code] = await Promise.all([new Response(child.stdout).text(), child.exited])
-  return code === 0 ? output : undefined
-}
-
-/**
- * Host, port and secret of the sandbox's hub, wherever it runs: the Mac hub (`macHub`), or the hub the plugin
- * started in the sandbox's state directory. Undefined until it writes its `hub.json`.
- */
-async function hubAccess(identity: Owner) {
-  const hub = macHub(identity)
-  const text = hub
-    ? await onMac(hub, ["/mnt/mac/bin/cat", `/mnt/mac${hub.state}/hub.json`])
-    : await Bun.file(path.join(home, "xdg/state/opencode/resources-hub/hub.json"))
-        .text()
-        .catch(() => undefined)
-  const info: { port?: unknown; secret?: unknown } | undefined = await Promise.resolve()
-    .then(() => (text ? JSON.parse(text) : undefined))
-    .catch(() => undefined)
-  if (typeof info?.port !== "number" || typeof info.secret !== "string") return
-  return { host: hub ? hubHost : "127.0.0.1", port: info.port, secret: info.secret }
-}
-
-async function hubReady(identity: Owner) {
-  const access = await hubAccess(identity)
-  if (!access) return false
-  return fetch(`http://${access.host}:${access.port}/admin/health`, {
-    headers: { authorization: `Bearer ${access.secret}` },
-    signal: AbortSignal.timeout(2_000),
-  })
-    .then((response) => response.ok)
-    .catch(() => false)
-}
-
-/** Like the plugin check: a sandbox whose hub never came up would make resource tests pass against nothing. */
-async function requireHub(identity: Owner) {
-  const hub = macHub(identity)
-  if (!hub) return
-  const deadline = Date.now() + 60_000
-  while (Date.now() < deadline) {
-    if (await hubReady(identity)) return
-    await Bun.sleep(500)
-  }
-  await stop(identity)
-  throw new Error(
-    `The sandbox resources hub did not start on the Mac, so the sandbox was stopped. See ${path.join(home, "hub.log")}.`,
-  )
-}
-
-/**
- * After a clean hub exit (its `hub.json` is gone and its serve-sim helpers were stopped), the Mac state is removed.
- * After an abrupt one it is kept, so the next `up` of this sandbox recovers the helpers it recorded.
- */
-async function removeHubState(hub: MacHub) {
-  const removed = await onMac(hub, [
-    "/mnt/mac/bin/sh",
-    "-c",
-    'test ! -e "$1/hub.json" && rm -rf "$1"',
-    "sandbox-hub",
-    `/mnt/mac${hub.state}`,
-  ])
-  if (removed === undefined) console.log(`Kept the resources hub state on the Mac: ${hub.state}`)
+function report() {
+  console.log(`Ready: ${url}\nHome: ${home}\ntmux: ${session}\nPassword file: ${path.join(home, "password")}`)
 }

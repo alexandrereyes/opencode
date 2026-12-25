@@ -1,7 +1,6 @@
 import { createHash } from "node:crypto"
 import net from "node:net"
 import os from "node:os"
-import { text } from "./adapters/process.js"
 
 /**
  * The machine identity of `browse-handoff-remoto.md` ("Abrir no Chrome"): a domain-separated SHA-256 of the Mac's
@@ -46,9 +45,9 @@ export function accepts(address: string, port: number, timeout = 400) {
 const loopbackHosts = new Set(["127.0.0.1", "localhost", "[::1]", "::1"])
 
 /**
- * `handoff.machine` for a browse relay at `cdp`, or `undefined` when the hub cannot vouch that the tab's Chrome runs
+ * `handoff.machine` for a browse relay at `cdp`, or `undefined` when the broker cannot vouch that the tab's Chrome runs
  * on this Mac: the relay is not on loopback, it also accepts connections on an address other machines reach (browse's
- * `set hostname 0.0.0.0`), or this is no Mac. Read once per hub; the relay check runs per handoff.
+ * `set hostname 0.0.0.0`), or this is no Mac. Read once per broker; the relay check runs per handoff.
  */
 export function makeMachine(
   options: {
@@ -63,7 +62,14 @@ export function makeMachine(
     (async () =>
       process.platform === "darwin"
         ? parsePlatformUUID(
-            await text(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], { timeout: 3_000 }).catch(() => ""),
+            await new Response(
+              Bun.spawn(["/usr/sbin/ioreg", "-rd1", "-c", "IOPlatformExpertDevice"], {
+                stdin: "ignore",
+                stdout: "pipe",
+                stderr: "ignore",
+                timeout: 3_000,
+              }).stdout,
+            ).text(),
           )
         : undefined)
   return async (cdp: string | undefined) => {

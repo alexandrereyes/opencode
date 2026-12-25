@@ -1,6 +1,5 @@
 """Host-side publication for a Linux release. Input arrives through stdin, never a shared mount."""
 import hashlib
-import io
 import os
 import pathlib
 import plistlib
@@ -8,9 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
-import tarfile
 import tempfile
-import uuid
 
 
 def atomic(path, data, mode):
@@ -39,46 +36,6 @@ def proxy(home, data):
         return "proxy unchanged"
     atomic(target, data, 0o644)
     return "proxy installed"
-
-
-def hub(home, commit, data):
-    if not re.fullmatch(r"[a-f0-9]{40}", commit):
-        raise ValueError("Expected a full commit SHA")
-    if not (home / "Library/LaunchAgents/local.opencode.resources-hub.plist").is_file():
-        return "resources hub skipped (job not installed)"
-    root = home / ".local/share/opencode-resources-hub"
-    releases = root / "releases"
-    releases.mkdir(parents=True, exist_ok=True)
-    target = releases / commit
-    if not (target / "plugin/index.js").is_file():
-        staging = pathlib.Path(tempfile.mkdtemp(prefix=".publish-", dir=releases))
-        try:
-            with tarfile.open(fileobj=io.BytesIO(data)) as archive:
-                for entry in archive.getmembers():
-                    parts = pathlib.PurePosixPath(entry.name).parts
-                    if not parts or parts[0] not in ("plugin", "serve-sim") or ".." in parts:
-                        raise ValueError("Unexpected path in hub archive")
-                archive.extractall(staging, filter="data")
-            if not (staging / "plugin/index.js").is_file():
-                raise ValueError("Hub archive is missing plugin/index.js")
-            for directory, dirs, files in os.walk(staging, followlinks=False):
-                for name in [".", *dirs, *files]:
-                    path = pathlib.Path(directory) / name
-                    if not path.is_symlink():
-                        os.chmod(path, path.stat().st_mode | 0o200)
-            os.rename(staging, target)
-        finally:
-            shutil.rmtree(staging, ignore_errors=True)
-    temporary = root / (".current-" + uuid.uuid4().hex)
-    temporary.symlink_to("releases/" + commit)
-    os.replace(temporary, root / "current")
-    others = sorted(
-        (p for p in releases.iterdir() if p.name != commit and re.fullmatch(r"[a-f0-9]{40}", p.name)),
-        key=lambda p: p.stat().st_mtime, reverse=True,
-    )
-    for old in others[3:]:
-        shutil.rmtree(old)
-    return "resources hub installed"
 
 
 CONTROLLER_APP = "OpenCode Custom Controller.app"
@@ -182,8 +139,6 @@ if __name__ == "__main__":
     home = pathlib.Path(directory)
     if operation == "proxy":
         print(proxy(home, data))
-    elif operation == "hub":
-        print(hub(home, args[0], data))
     elif operation == "controller":
         print(controller(home, args[0], args[1], data))
     else:

@@ -3,7 +3,7 @@
  * (`docs/browser-handoff.md`). A CLI `browse handoff` bypasses the plugin's handoff wait, remote viewer resource, Live
  * Activity, watch and push notifications; CLI page calls also bypass tab tracking and remote-control locks.
  */
-import { localCommand } from "../resources/discovery.js"
+import { localCommand } from "./local-command.js"
 
 /** `browse` CLI subcommands that drive the browser and duplicate MCP tools (`status` stays allowed for diagnostics). */
 const browserTools = new Set([

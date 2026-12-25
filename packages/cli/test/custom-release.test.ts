@@ -20,7 +20,7 @@ import {
   launchd,
   label,
   proxyLabel,
-  resourcesHubPort,
+  resourcesPort,
   manifest,
   plist,
   point,
@@ -440,7 +440,7 @@ test.each([false, true])(
   "authenticated activation (skipBackup=%s) and rollback retain data and password",
   async (skipBackup) => {
     const home = await fixture()
-    const state = { version: `0.0.0-custom.${first}`, authorization: "", starts: 0, stops: 0, hubs: [] as string[] }
+    const state = { version: `0.0.0-custom.${first}`, authorization: "", starts: 0, stops: 0, proxies: 0 }
     const serve = (port: number) =>
       Bun.serve({
         hostname: "127.0.0.1",
@@ -470,10 +470,10 @@ test.each([false, true])(
         state.version = `0.0.0-custom.${await pointer(home, "current")}`
         stateServer.value = serve(port)
       },
-      // A Mac that cannot take the hub is reported after the server is healthy, never undoing the activation.
-      async hub(release: { commit: string; directory: string }) {
-        state.hubs.push(`${release.commit}:${path.basename(release.directory)}`)
-        throw new Error("mac unreachable")
+      // A Mac that cannot take the proxy is reported after the server is healthy, never undoing the activation.
+      async proxy() {
+        state.proxies++
+        throw new Error("mac is unreachable")
       },
     }
     const database = (await settings(home)).database
@@ -519,7 +519,7 @@ test.each([false, true])(
       expect(await pointer(home, "current")).toBe(first)
       expect(state.starts).toBe(2)
       expect(state.stops).toBe(2)
-      expect(state.hubs).toEqual([`${second}:${second}`, `${first}:${first}`])
+      expect(state.proxies).toBe(2)
       expect((await health(home, port)).ready).toBe(true)
       expect(await Bun.file(`${home}/password`).text()).toBe("fixture-secret\n")
       const db = new Database((await settings(home)).database, { readonly: true })
@@ -1126,10 +1126,10 @@ test("launcher service status checks authenticated health, legacy health, and st
   expect(await fixture.run(["service", "status"])).toEqual({ code: 0, stdout: "stopped\n", stderr: "" })
 })
 
-test("the launcher pins the resources hub port the 4096 proxy forwards to", async () => {
+test("the launcher pins the resources port the 4096 proxy forwards to", async () => {
   const home = await fixture()
   const output = scripts(home, await settings(home))
-  expect(output.server).toContain(`export OPENCODE_RESOURCES_HUB_PORT='${resourcesHubPort}'`)
+  expect(output.server).toContain(`export OPENCODE_RESOURCES_HUB_PORT='${resourcesPort}'`)
   const custom = scripts(home, { ...(await settings(home)), environment: { OPENCODE_RESOURCES_HUB_PORT: "4300" } })
   expect(custom.server).toContain("export OPENCODE_RESOURCES_HUB_PORT='4300'")
 })
@@ -1749,11 +1749,6 @@ test("the Mac's proxy is left alone without its job, or when the job runs anothe
 })
 
 test("the Linux service installs the Mac's proxy after activation", async () => {
-  const service = systemd(
-    "/runtime",
-    systemdHost(os.tmpdir()).host,
-    async () => "hub",
-    async () => "proxy ok",
-  )
+  const service = systemd("/runtime", systemdHost(os.tmpdir()).host, async () => "proxy ok")
   expect(await service.proxy!()).toBe("proxy ok")
 })

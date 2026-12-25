@@ -40,7 +40,8 @@
   "capabilities": {
     "navigation": true,
     "tabs": true,
-    "focus": true
+    "focus": true,
+    "control": true
   },
   "machine": "6bddb31758856bc72576df7efe962388680699da58a52a7f95758f14bc087956"
 }

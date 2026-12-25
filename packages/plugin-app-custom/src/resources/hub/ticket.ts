@@ -11,7 +11,7 @@ export interface Claims {
   readonly l?: string
 }
 
-/** `<base64url JSON claims>.<base64url HMAC-SHA256>`, signed with the hub secret. */
+/** `<base64url JSON claims>.<base64url HMAC-SHA256>`, signed with the broker's secret. */
 export function sign(secret: string, claims: Claims) {
   const payload = Buffer.from(JSON.stringify(claims)).toString("base64url")
   return `${payload}.${mac(secret, payload)}`

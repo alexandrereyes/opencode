@@ -3,7 +3,7 @@
  * End to end for browse resources and handoffs on browse 0.1.5 to 0.3.0 (`docs/browse-handoff-remoto.md`), isolated
  * from any live browse: its own relay (`browse serve` with `OPENCODE_BROWSER_HOME` in a temporary folder and its own
  * port), a headless Chromium with the unpacked extension paired through the official `relay-pairing.json`, a local
- * login page, the real resources hub with the real Chrome adapter, and the plugin's real browse hooks and handoff
+ * login page, the real resources broker with the real browse adapter, and the plugin's real browse hooks and handoff
  * (`makeBrowseResources`, `makeHandoffs`, `makeHandoffExecute`) for two simulated OpenCode sessions. It never talks to
  * a relay on 19988.
  *
@@ -12,7 +12,7 @@
  *
  * It checks that each session's resource holds only the tabs its calls named or opened (one by a chosen id, a popup
  * included, never the other session's nor a CLI tab), that while Alexandre controls one the other session's call on
- * its tab is refused, measures `screenshot` latency and the live view's frame rate through the hub, and runs the
+ * its tab is refused, measures `screenshot` latency and the live view's frame rate through the broker, and runs the
  * plugin's own `handoff`: the relay holds none, another session may read its tab but not act on it, Alexandre types
  * into the page from the viewer and ends it by a tap on its Continue card, as the iPhone does, and two more end by
  * timeout and by their tab closing. Prints one JSON report; removes everything it started unless `--keep`.
@@ -26,16 +26,15 @@ import { Session } from "@opencode/schema/session"
 import { Tool } from "@opencode/schema/tool"
 import { Effect, Exit, Scope } from "effect"
 import { browseOwner, resultJson } from "../src/browser-handoff/calls.js"
-import { hubResources, makeHandoffs } from "../src/browser-handoff/index.js"
+import { brokerResources, makeHandoffs } from "../src/browser-handoff/index.js"
 import { relayPage } from "../src/browser-handoff/card.js"
 import { makeRegistry } from "../src/browser-handoff/registry.js"
 import { makeHandoffExecute, makeWaits, waitingRefusal } from "../src/browser-handoff/wait.js"
 import { callTool, imageOf, textOf } from "../src/resources/adapters/browse-relay.js"
-import { makeChromeAdapter } from "../src/resources/adapters/chrome.js"
+import { makeBrowseAdapter } from "../src/resources/adapters/chrome-browse.js"
+import { createBroker } from "../src/resources/broker.js"
 import { makeBrowseResources } from "../src/resources/browse.js"
-import { createHub, protocol } from "../src/resources/hub/hub.js"
 import { ResourceProtocol } from "../src/resources/protocol.js"
-import { makeHubClient } from "../src/resources/supervisor.js"
 
 const args = parseArgs({
   args: Bun.argv.slice(2),
@@ -75,7 +74,7 @@ const env = {
   OPENCODE_BROWSER_EXTENSION_ORIGINS: `chrome-extension://${id}`,
   OPENCODE_BROWSER_AUTO_UPDATE: "off",
 }
-// The relay client, the adapter and the hub below read these.
+// The relay client and the adapter below read these.
 Object.assign(process.env, {
   OPENCODE_BROWSER_HOME: env.OPENCODE_BROWSER_HOME,
   OPENCODE_BROWSER_PORT: env.OPENCODE_BROWSER_PORT,
@@ -151,34 +150,16 @@ try {
   stops.push(() => page.stop(true))
   const site = `http://127.0.0.1:${page.port}`
 
-  // The real hub with the real Chrome adapter, reached as the plugin reaches it (`hub.json`, the admin API).
-  const adapter = makeChromeAdapter()
-  stops.push(() => adapter.close())
-  const secret = randomUUID()
-  const state = path.join(root, "hub")
-  await fs.mkdir(state, { recursive: true })
-  const hub = createHub({
-    adapters: { "ios-simulator": adapter, "android-emulator": adapter, chrome: adapter },
-    secret,
-    file: path.join(state, "resources.json"),
-  })
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: hub.fetch, websocket: hub.websocket })
-  stops.push(() => {
-    hub.close()
-    server.stop(true)
-  })
-  await Bun.write(
-    path.join(state, "hub.json"),
-    JSON.stringify({ protocol, pid: process.pid, port: server.port, secret }),
-  )
-  const client = makeHubClient({ state })
+  const broker = createBroker({ browse: makeBrowseAdapter(), file: path.join(root, "resources.json") })
+  await broker.start({ port: 0 })
+  stops.push(() => broker.close())
 
   // The plugin's browse hooks, as two OpenCode sessions' calls run them.
   const scope = await Effect.runPromise(Scope.make())
   stops.push(() => Effect.runPromise(Scope.close(scope, Exit.void)))
   const endpoint = async () => `http://127.0.0.1:${port}`
   const resources = makeBrowseResources({
-    hub: client,
+    broker,
     family: (sessionID) => Effect.succeed({ root: sessionID }),
     scope,
     endpoint,
@@ -191,7 +172,7 @@ try {
     registry,
     scope,
     now: () => Date.now(),
-    resources: hubResources(client, (sessionID) => Effect.succeed(sessionID), endpoint),
+    resources: brokerResources(broker, (sessionID) => Effect.succeed(sessionID), endpoint),
     announce: () => Effect.void,
   })
   const one = `ses_check_one_${randomUUID()}`
@@ -223,8 +204,7 @@ try {
   }
   const tabOf = (output: object) =>
     "text" in output ? (resultJson(output.text) as { tab?: number } | undefined)?.tab : undefined
-  const held = (sessionID: string) =>
-    hub.entries.get(`chrome:browse:${browseOwner(sessionID)}`)?.tabs?.map((item) => item.tab) ?? []
+  const held = (sessionID: string) => broker.tabs(`chrome:browse:${browseOwner(sessionID)}`).map((item) => item.tab)
 
   // Session one opens a tab by navigating and its page opens a popup; session two opens a named tab and navigates it by
   // that id; a CLI-like call (no session) opens a third.
@@ -235,7 +215,7 @@ try {
   await use(two, "navigate", { tab: "work-mail", url: `${site}/inbox` })
   const cli = tabOf({ text: textOf(await callTool("navigate", { url: `${site}/cli` }, { timeoutMs: 30_000 })) })
   await Bun.sleep(1_000)
-  await hub.probe(["chrome"])
+  await broker.probe()
   const listed = resultJson(textOf(await callTool("tabs", {}))) as {
     tabs: { tab: number; id?: string; opener?: number }[]
   }
@@ -248,16 +228,16 @@ try {
     !held(one).includes(cli) &&
     !held(two).includes(cli)
   const resourceOne = `chrome:browse:${browseOwner(one)}`
-  report.resourceOne = (await client.get(resourceOne)).meta
+  report.resourceOne = broker.get(resourceOne).meta
 
   // While Alexandre controls session one's resource, session two may not touch its tab, but may use its own.
-  await client.control(resourceOne, "take")
+  await broker.control(resourceOne, "take")
   const refusedOther = await use(two, "click", { tab: opened, x: 5, y: 5 })
   const allowedOwn = await use(two, "snapshot", { tab: "work-mail" })
   const refusedOwn = await use(one, "snapshot", { tab: opened })
   report.lock = { refusedOther, allowedOwn: "refused" in allowedOwn ? allowedOwn : "ok", refusedOwn }
   checks.lock = "refused" in refusedOther && !("refused" in allowedOwn) && "refused" in refusedOwn
-  await client.control(resourceOne, "release")
+  await broker.control(resourceOne, "release")
 
   // Latency of the call the live view polls.
   const latencies: number[] = []
@@ -270,9 +250,8 @@ try {
   latencies.sort((a, b) => a - b)
   report.screenshotMs = { p50: round(latencies[10]!), p90: round(latencies[18]!), max: round(latencies[19]!) }
 
-  const viewer = watch(
-    `ws://127.0.0.1:${server.port}/resources/${encodeURIComponent(resourceOne)}/stream?ticket=${(await client.ticket(resourceOne, "view")).ticket}`,
-  )
+  const view = broker.ticket(resourceOne, "view")
+  const viewer = watch(`ws://127.0.0.1:${view.loopbackPort}${view.path}/stream?ticket=${view.ticket}`)
   stops.push(() => viewer.ws.close())
   await until(async () => viewer.frames.length > 0, 10_000, "the first frame")
   // The page's clock changes every 50 ms, so every capture is a new frame: the counts are the capture rate.
@@ -285,18 +264,18 @@ try {
   checks.viewerTabs =
     JSON.stringify(((viewer.meta.at(-1)?.tabs ?? []) as { id: string }[]).map((item) => Number(item.id)).toSorted()) ===
     JSON.stringify(held(one).toSorted())
-  await client.control(resourceOne, "take")
-  viewer.ws.send(JSON.stringify({ type: "auth", ticket: (await client.ticket(resourceOne, "control")).ticket }))
+  await broker.control(resourceOne, "take")
+  viewer.ws.send(JSON.stringify({ type: "auth", ticket: broker.ticket(resourceOne, "control").ticket }))
   // Control alone does not speed captures up: the first input does (`controlled`).
   viewer.ws.send(JSON.stringify({ type: "input", events: [{ type: "key", key: "Shift" }] }))
   report.controlledFps = await rate()
-  await client.control(resourceOne, "release")
+  await broker.control(resourceOne, "release")
 
   // The plugin's own handoff on session one's tab, through its hooks: the relay holds no handoff, so Alexandre's input
   // from the viewer reaches the page, while another session's call on the tab is refused.
   const handoff = use(one, "handoff", { tab: opened, message: "Entre e clique em Continue", timeoutSeconds: 60 })
   await until(async () => registry.waiting().some((entry) => entry.resourceID === resourceOne), 15_000, "the handoff")
-  const waiting = await client.get(resourceOne)
+  const waiting = broker.get(resourceOne)
   report.handoffResource = { handoff: waiting.handoff, capabilities: waiting.capabilities, targetID: waiting.meta }
   const blocked = await use(two, "click", { tab: opened, x: 5, y: 5 })
   const reading = await use(two, "snapshot", { tab: opened })
@@ -304,8 +283,8 @@ try {
   const relayTab = (JSON.parse(textOf(await callTool("tabs", {}))) as { tabs: { tab: number; handoff?: unknown }[] })
     .tabs
   checks.relayHoldsNoHandoff = relayTab.find((item) => item.tab === opened)?.handoff === undefined
-  await client.control(resourceOne, "take")
-  viewer.ws.send(JSON.stringify({ type: "auth", ticket: (await client.ticket(resourceOne, "control")).ticket }))
+  await broker.control(resourceOne, "take")
+  viewer.ws.send(JSON.stringify({ type: "auth", ticket: broker.ticket(resourceOne, "control").ticket }))
   const evaluate = async <A>(expression: string) =>
     JSON.parse(textOf(await callTool("eval", { tab: opened, world: "isolated", expression }))) as A
   const tap = (x: number, y: number) =>

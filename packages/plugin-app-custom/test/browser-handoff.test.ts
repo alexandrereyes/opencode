@@ -10,7 +10,7 @@ import {
   afterOutcome,
   capabilities,
   endedOutcome,
-  hubResources,
+  brokerResources,
   makeHandoffs,
   type HandoffResources,
 } from "../src/browser-handoff/index"
@@ -332,7 +332,7 @@ test("Sessões and the session family carry the waiting handoffs", async () => {
   expect("browser" in none).toBe(false)
 })
 
-/** A Location whose handoffs get resources from a fake hub that logs every step in order. */
+/** A Location whose handoffs get resources from a fake broker that logs every step in order. */
 async function withResources(options: { readonly openMs?: number; readonly refuse?: boolean } = {}) {
   const registry = makeRegistry()
   const scope = await run(Scope.make())
@@ -440,7 +440,7 @@ test("each way a handoff ends has its outcome, and calls without a tab or a reso
   expect(endings.at(-1)?.ended).toEqual({ id: expect.any(String), outcome: "completed" })
   await close()
 
-  // The relay (or an older hub) gives none: the same, and nothing to end.
+  // The relay gives none: the same, and nothing to end.
   const refused = await withResources({ refuse: true })
   await run(refused.handoffs.before(browseCall("c7", 3)))
   await Bun.sleep(100)
@@ -470,21 +470,16 @@ test("a call that ends while its resource is being registered never waits and it
   await close()
 })
 
-test("the hub port registers the locked resource on the handoff's tab, refuses one an older hub returns without locks, and ends it", async () => {
+test("the broker registers the locked resource on the handoff's tab and ends it; without the relay there is none", async () => {
   const calls: unknown[] = []
-  const resource = (extra: object) => ({ id: `chrome:browse:${owner}`, kind: "chrome", ...extra }) as never
-  const hub = (answer: object) => ({
+  const broker = {
     upsert: async (input: unknown) => {
       calls.push(["upsert", input])
-      return resource(answer)
-    },
-    remove: async (id: string) => {
-      calls.push(["remove", id])
-      return {}
+      return { id: `chrome:browse:${owner}` } as never
     },
     finish: async (id: string, reason: string) => void calls.push(["finish", id, reason]),
-    announce: async (ids: readonly string[]) => void calls.push(["announce", ids]),
-  })
+    announce: (ids: readonly string[]) => void calls.push(["announce", ids]),
+  }
   const handoff = {
     id: "brw_1",
     sessionID: "ses_child",
@@ -496,41 +491,27 @@ test("the hub port registers the locked resource on the handoff's tab, refuses o
   }
   const root = () => Effect.succeed("ses_root")
   const endpoint = async () => "http://127.0.0.1:19993"
-  const locked = hubResources(hub({ capabilities, handoff: { id: "brw_1" } }), root, endpoint)
+  const locked = brokerResources(broker, root, endpoint)
   expect(await run(locked.open(handoff))).toBe(`chrome:browse:${owner}`)
-  expect(calls[0]).toEqual([
-    "upsert",
-    {
-      kind: "chrome",
-      meta: { kind: "chrome", cdp: "http://127.0.0.1:19993", browse: owner, targetID: "3" },
-      purpose: "Entre",
-      owner: { sessionID: "ses_child", rootSessionID: "ses_root", agent: "build" },
-      used: true,
-      capabilities: { navigation: false, tabs: false, focus: true },
-      handoff: { id: "brw_1", sessionID: "ses_child", message: "Entre", since: 5 },
-    },
-  ])
   await run(locked.close(`chrome:browse:${owner}`, "cancelled"))
   await run(locked.announce(`chrome:browse:${owner}`))
-  expect(calls.slice(1)).toEqual([
+  expect(calls).toEqual([
+    [
+      "upsert",
+      {
+        kind: "chrome",
+        meta: { kind: "chrome", cdp: "http://127.0.0.1:19993", browse: owner, targetID: "3" },
+        purpose: "Entre",
+        owner: { sessionID: "ses_child", rootSessionID: "ses_root", agent: "build" },
+        used: true,
+        capabilities: { navigation: false, tabs: false, focus: true, control: true },
+        handoff: { id: "brw_1", sessionID: "ses_child", message: "Entre", since: 5 },
+      },
+    ],
     ["finish", `chrome:browse:${owner}`, "handoff_cancelled"],
     ["announce", [`chrome:browse:${owner}`]],
   ])
-  calls.length = 0
-  // An older hub ignores `handoff` and `capabilities`: its resource would take navigation, so it is removed.
-  expect(await run(hubResources(hub({}), root, endpoint).open(handoff))).toBeUndefined()
-  expect(calls.at(-1)).toEqual(["remove", `chrome:browse:${owner}`])
-  // A hub that fails leaves the handoff without a resource.
-  const failing = hubResources(
-    {
-      ...hub({}),
-      upsert: async () => {
-        throw new Error("relay down")
-      },
-    },
-    root,
-    endpoint,
-  )
+  const failing = brokerResources({ ...broker, upsert: () => Promise.reject(new Error("relay down")) }, root, endpoint)
   expect(await run(failing.open(handoff))).toBeUndefined()
 })
 

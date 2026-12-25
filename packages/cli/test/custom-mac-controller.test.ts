@@ -149,7 +149,6 @@ test("the Linux service installs the Mac controller after activation", async () 
       now: Date.now,
       sleep: async () => {},
     },
-    async () => "hub",
     async () => "proxy",
     async () => "controller ok",
   )

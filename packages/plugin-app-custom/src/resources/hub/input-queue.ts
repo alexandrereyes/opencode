@@ -3,7 +3,7 @@ import type { ResourceProtocol } from "../protocol.js"
 type Input = ResourceProtocol.Input
 type Item = { readonly token: string; readonly event: Input }
 
-/** Pending inputs per resource; beyond this the hub refuses new ones (lifting a finger is always accepted). */
+/** Pending inputs per resource; beyond this the broker refuses new ones (lifting a finger is always accepted). */
 export const inputQueueLimit = 128
 
 /**

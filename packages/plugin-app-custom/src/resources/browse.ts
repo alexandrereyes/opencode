@@ -2,23 +2,22 @@ import { Tool } from "@opencode/schema/tool"
 import { Effect, Scope } from "effect"
 import { browseName, browseOwner, callTab, closedGroup, namedTabs } from "../browser-handoff/calls.js"
 import type { TabRef } from "./adapters/browse-relay.js"
-import type { Lock } from "./hub/hub.js"
+import type { ResourceBroker } from "./broker.js"
 import { browseRefusal, namesLockedTab } from "./lock.js"
-import type { HubClient } from "./supervisor.js"
 
 /**
  * An OpenCode session's browse resource (`chrome:browse:<owner>`, `browse-handoff-remoto.md` rev. 2026-11-22):
  * whenever an agent uses the browser, the tab it works in shows in Recursos, live, and Alexandre can take control. While
- * he holds it the session's browse calls, and any call naming one of its tabs, are refused; the hub removes the
+ * he holds it the session's browse calls, and any call naming one of its tabs, are refused; the broker removes the
  * resource once none of its tabs is open. browse 0.1.5 lets every agent use every tab, so the resource holds the tabs
- * its session's calls named or opened (the hub keeps them, `Entry.tabs`).
+ * its session's calls named or opened (the broker keeps them, `Entry.tabs`).
  */
 
 /**
- * How long a browse call waits for the hub: its locks before it runs, a registration after (which then goes on
- * without the call). The shell's lock check waits longer (`adminTimeout`); a browse call is the agent's main tool.
+ * How long a browse call waits for its registration, which asks browse's relay about the tab and then goes on without
+ * the call: browse is the agent's main tool.
  */
-export const hubTimeouts = { locks: 1_500, write: 2_000 } as const
+export const writeTimeout = 2_000
 
 type Event = {
   readonly tool: string
@@ -40,41 +39,22 @@ function touchesNoTab(name: string, input: unknown) {
 }
 
 export function makeBrowseResources(input: {
-  readonly hub: Pick<HubClient, "upsert" | "locks">
+  readonly broker: Pick<ResourceBroker, "upsert" | "locks">
   readonly family: (sessionID: string) => Effect.Effect<{ readonly root: string }>
   readonly scope: Scope.Scope
   /** The relay's endpoint (`relayEndpoint`), the resource's `meta.cdp`. */
   readonly endpoint: () => Promise<string>
   /** How long a call runs before it counts as using its tab (`limits.graceMs` of the handoffs). */
   readonly graceMs: number
-  /** How long a browse call waits for the hub's locks (`hubTimeouts`); tests shorten it. */
-  readonly timeouts?: { readonly locks: number; readonly write: number }
+  /** `writeTimeout`; tests shorten it. */
+  readonly writeTimeout?: number
 }) {
   const calls = new Map<string, Call>()
-  const timeouts = input.timeouts ?? hubTimeouts
-
-  /**
-   * The hub's locks, or `[]` when it does not answer in time, refuses or fails: a hub that is down, slow or remote and
-   * unreachable never refuses or delays the agents' browse calls; it only lets them run unchecked, with a warning.
-   */
-  const locks = (event: Event) =>
-    Effect.tryPromise(() => input.hub.locks()).pipe(
-      Effect.timeout(timeouts.locks),
-      Effect.flatMap((found) =>
-        found === undefined ? Effect.fail(new Error("the remote hub did not answer")) : Effect.succeed(found),
-      ),
-      Effect.catchCause((cause) =>
-        Effect.logWarning("Browse resource: hub locks unreadable; the call runs without its lock check", {
-          call: event.id,
-          cause,
-        }).pipe(Effect.as([] as Lock[])),
-      ),
-    )
 
   /**
    * Registers the session's resource as used by the call, on `tab` when the call tells one (a call without one keeps
-   * the tab the resource has). The hub adds the tab to the resource's own (a chosen id becomes browse's integer) and
-   * takes it from any other session's. A write never holds the agent's call: past `timeouts.write` it goes on
+   * the tab the resource has). The broker adds the tab to the resource's own (a chosen id becomes browse's integer) and
+   * takes it from any other session's. A write never holds the agent's call: past `writeTimeout` it goes on
    * unawaited.
    */
   const register = (event: Event, name: string, tab: TabRef | undefined, running: boolean) =>
@@ -83,7 +63,7 @@ export function makeBrowseResources(input: {
       const cdp = yield* Effect.promise(input.endpoint)
       const browse = browseOwner(event.sessionID)
       yield* Effect.tryPromise(() =>
-        input.hub.upsert({
+        input.broker.upsert({
           kind: "chrome",
           meta: { kind: "chrome", cdp, browse, ...(tab === undefined ? {} : { targetID: String(tab) }) },
           owner: {
@@ -96,7 +76,7 @@ export function makeBrowseResources(input: {
           activity: { call: event.id, command: `browse ${name}`, running },
         }),
       ).pipe(
-        Effect.timeout(timeouts.write),
+        Effect.timeout(input.writeTimeout ?? writeTimeout),
         Effect.asVoid,
         Effect.catchCause((cause) => Effect.logWarning("Browse resource: register failed", { browse, cause })),
       )
@@ -112,7 +92,7 @@ export function makeBrowseResources(input: {
       const name = browseName(event.tool)
       if (!name || touchesNoTab(name, event.input)) return
       const browse = browseOwner(event.sessionID)
-      const held = (yield* locks(event)).filter((lock) => lock.meta.kind === "chrome" && lock.meta.browse !== undefined)
+      const held = input.broker.locks().filter((lock) => lock.meta.kind === "chrome" && lock.meta.browse !== undefined)
       if (held.some((lock) => lock.meta.kind === "chrome" && lock.meta.browse === browse))
         return yield* new Tool.Error({ message: browseRefusal("own") })
       const named = namedTabs(name, event.input)

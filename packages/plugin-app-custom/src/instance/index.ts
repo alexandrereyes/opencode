@@ -27,7 +27,7 @@ export const identity = Effect.fn("Instance.identity")(function* (
 })
 
 /** Made on the first read and never replaced: the storage's `update` is atomic for every Location of this plugin. */
-const instanceID = Effect.fnUntraced(function* (storage: Pick<Storage, "get" | "update">) {
+export const instanceID = Effect.fnUntraced(function* (storage: Pick<Storage, "get" | "update">) {
   const stored = yield* storage.get(key)
   if (valid(stored)) return stored
   return yield* storage.update(key, (current) => {

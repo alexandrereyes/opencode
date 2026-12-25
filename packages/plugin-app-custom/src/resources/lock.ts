@@ -1,6 +1,18 @@
+import { localCommand } from "../browser-handoff/local-command.js"
 import { tabNumber, type BrowseTab, type TabRef } from "./adapters/browse-relay.js"
-import { sameNamespace } from "./adapters/chrome.js"
-import type { Lock } from "./hub/hub.js"
+import type { Resources } from "./rpc.js"
+
+/** A resource Alexandre controls now. */
+export interface Lock {
+  readonly id: string
+  readonly kind: Resources.Kind
+  readonly label: string
+  readonly meta: Resources.Meta
+  readonly owner?: Resources.Owner
+  readonly expiresAt: number
+  /** rev. 2026-11-22: a browse resource's tabs, which no session's browse call may name while he holds it. */
+  readonly tabs?: readonly BrowseTab[]
+}
 
 const kindNames = {
   "ios-simulator": "o simulador iOS",
@@ -9,18 +21,17 @@ const kindNames = {
 } as const
 
 /**
- * The locked resource a shell command would touch, if any. A command touches a resource when it names one of its
- * identifiers (UDID, simulator name, adb serial, AVD, `playwright-cli` session, CDP port: for a browse resource, the
- * relay's) or targets it implicitly: `simctl … booted`, `adb` without `-s`/`ANDROID_SERIAL`, or `playwright-cli` without
- * `-s` for the default session. A browse resource is also touched by a `browse` command (whose calls may use every
- * tab) that names one of its tabs, by integer or chosen id; only `browse` commands are matched on those.
+ * The lock that refuses a shell command of session `sessionID`, if any. A device of the rig refuses every command of
+ * the session it was given to (what reaches it, an `adb` through `ssh` or a script, need not name it) and any other
+ * session's command, of the same family or not, that contains its name, serial or UDID. A browse resource refuses commands that
+ * reach its relay's port, and `browse` commands that name one of its tabs, by integer or chosen id.
  */
-export function blocking(command: string, locks: readonly Lock[], workdir?: string) {
-  return locks.find(
-    (lock) =>
-      tokens(lock).some((token) => mentions(command, token)) ||
-      implicit(command, lock, workdir) ||
-      (/(^|[\s;&|(])browse\s/.test(command) && browseTokens(lock).some((token) => mentions(command, token))),
+export function blocking(command: string, locks: readonly Lock[], sessionID?: string) {
+  return locks.find((lock) =>
+    lock.meta.kind === "chrome"
+      ? blocksBrowse(localCommand(command), lock)
+      : (sessionID !== undefined && lock.owner?.sessionID === sessionID) ||
+        identifiers(lock.meta).some((token) => mentions(command.toLowerCase(), token.toLowerCase())),
   )
 }
 
@@ -68,44 +79,29 @@ export function returned(input: {
   return `Alexandre interagiu com ${kindNames[input.kind]} ${input.label} ${how}. Reavalie a tela (estado, foco e navegação podem ter mudado) antes de continuar.`
 }
 
-function tokens(lock: Lock) {
-  const meta = lock.meta
-  if (meta.kind === "ios-simulator") return [meta.udid, meta.name].filter(present)
-  if (meta.kind === "android-emulator")
-    return [meta.serial, meta.avd, meta.consolePort ? `localhost:${meta.consolePort}` : undefined].filter(present)
-  const port = meta.cdp ? URL.parse(meta.cdp)?.port : undefined
-  return [meta.session, port ? `:${port}` : undefined].filter(present)
+function identifiers(meta: Exclude<Resources.Meta, Resources.ChromeMeta>) {
+  return (meta.kind === "ios-simulator" ? [meta.udid, meta.name] : [meta.serial, meta.avd]).flatMap((value) =>
+    value ? [value] : [],
+  )
 }
 
-/** A locked browse resource's tabs; a hub from before rev. 2026-11-22 names only the one it follows. */
+function blocksBrowse(command: string, lock: Lock) {
+  const port = lock.meta.kind === "chrome" && lock.meta.cdp ? URL.parse(lock.meta.cdp)?.port : undefined
+  if (port && mentions(command, `:${port}`)) return true
+  return (
+    /(^|[\s;&|(])browse\s/.test(command) &&
+    lockedTabs(lock)
+      .flatMap((item) => [String(item.tab), ...(item.id ? [item.id] : [])])
+      .some((token) => mentions(command, token))
+  )
+}
+
+/** A locked browse resource's tabs, the one it follows included. */
 function lockedTabs(lock: Lock): readonly BrowseTab[] {
   if (lock.meta.kind !== "chrome" || lock.meta.browse === undefined) return []
   const followed = tabNumber(lock.meta.targetID)
   const tabs = lock.tabs ?? []
   return followed === undefined || tabs.some((item) => item.tab === followed) ? tabs : [...tabs, { tab: followed }]
-}
-
-function browseTokens(lock: Lock) {
-  return lockedTabs(lock).flatMap((item) => [String(item.tab), ...(item.id ? [item.id] : [])])
-}
-
-function implicit(command: string, lock: Lock, workdir: string | undefined) {
-  if (lock.kind === "ios-simulator") return /\bsimctl\b/.test(command) && /(^|\s)booted(\s|$)/.test(command)
-  if (lock.kind === "android-emulator")
-    return (
-      /(^|[\s;&|(])adb(\s|$)/.test(command) &&
-      !/\badb\s+(-s\b|--serial\b)/.test(command) &&
-      !/ANDROID_SERIAL=/.test(command)
-    )
-  // Text checks first: the namespace comparison probes directories, and runs before every shell command.
-  return (
-    lock.meta.kind === "chrome" &&
-    lock.meta.browse === undefined &&
-    (lock.meta.session ?? "default") === "default" &&
-    /\bplaywright-cli\b/.test(command) &&
-    !/(\s-s[= ]|\s--session[= ]|PLAYWRIGHT_CLI_SESSION=)/.test(command) &&
-    sameNamespace(lock.meta.workspace, workdir)
-  )
 }
 
 function mentions(command: string, token: string) {
@@ -115,8 +111,4 @@ function mentions(command: string, token: string) {
 
 function escape(value: string) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-}
-
-function present(value: string | undefined): value is string {
-  return value !== undefined && value.length > 0
 }

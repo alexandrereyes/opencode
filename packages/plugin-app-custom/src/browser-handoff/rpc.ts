@@ -25,7 +25,7 @@ export const Handoff = Schema.Struct({
   /**
    * rev. 2026-11-07 (`browse-handoff-remoto.md`): the `custom.resources` resource (`chrome:browse:<owner>`) that shows
    * this handoff's tab and takes Alexandre's input while it waits. Absent when the relay does not list the call's tab,
-   * the hub cannot be reached, and on older servers: then the apps offer no way to finish it remotely.
+   * and on older servers: then the apps offer no way to finish it remotely.
    */
   resourceID: optional(Schema.String),
 }).annotate({ identifier: "BrowserHandoffs.Handoff" })

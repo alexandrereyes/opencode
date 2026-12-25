@@ -3,14 +3,12 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import { callTool, RelayError, relayPort, relayTokenFile } from "../src/resources/adapters/browse-relay"
-import { makeChromeAdapter } from "../src/resources/adapters/chrome"
-import { browseSettings } from "../src/resources/adapters/chrome-browse"
-import { createHub, type Lock } from "../src/resources/hub/hub"
-import { browseEntry, fakeRelay, handoffEntry, token, useRelay } from "./fixture/fake-browse"
-import { watch } from "./fixture/fake-chrome"
+import { browseSettings, makeBrowseAdapter } from "../src/resources/adapters/chrome-browse"
+import { createBroker } from "../src/resources/broker"
+import { browseEntry, fakeRelay, handoffEntry, token, useRelay, watch } from "./fixture/fake-browse"
 
 /**
- * The Chrome adapter's browse mode (`docs/browse-handoff-remoto.md`, rev. 2026-11-22) and its relay client against a
+ * The browse adapter (`docs/browse-handoff-remoto.md`, rev. 2026-11-22) and its relay client against a
  * fake browse 0.1.5 relay, which lists every agent's tabs to every caller: a resource's own tabs and nothing else,
  * frames polled from `screenshot`, input through browse's tools, and the token kept out of every message.
  */
@@ -106,8 +104,7 @@ test("a call goes with a key of its own; tool errors, a refused token and no rel
 test("one list per probe: each resource keeps its own tabs and their popups, never another's, and tells gone from stopped", async () => {
   const fake = await relay()
   fake.state.tabs = relayTabs()
-  const adapter = makeChromeAdapter()
-  stops.push(() => adapter.close())
+  const adapter = makeBrowseAdapter()
   const a = browseEntry({ browse: A, targetID: "10" }, [10, 12])
   const b = browseEntry({ browse: B, targetID: "13" }, [13])
   const both = await adapter.probe([a, b])
@@ -153,7 +150,7 @@ test("one list per probe: each resource keeps its own tabs and their popups, nev
   // A tab a registration names, by integer or chosen id, followed by its integer once the relay lists it.
   const live = await relay()
   live.state.tabs = relayTabs()
-  expect(await adapter.identify!({ kind: "chrome", browse: A, targetID: "ajuda" })).toEqual({
+  expect(await adapter.identify({ kind: "chrome", browse: A, targetID: "ajuda" })).toEqual({
     kind: "chrome",
     browse: A,
     targetID: "12",
@@ -161,8 +158,8 @@ test("one list per probe: each resource keeps its own tabs and their popups, nev
     url: "http://127.0.0.1:5191/ajuda",
     title: "Ajuda",
   })
-  expect(await adapter.identify!({ kind: "chrome", browse: A, targetID: "13" })).toMatchObject({ targetID: "13" })
-  await expect(adapter.identify!({ kind: "chrome", browse: A, targetID: "inbox" })).rejects.toThrow(
+  expect(await adapter.identify({ kind: "chrome", browse: A, targetID: "13" })).toMatchObject({ targetID: "13" })
+  await expect(adapter.identify({ kind: "chrome", browse: A, targetID: "inbox" })).rejects.toThrow(
     "A aba do handoff não está aberta.",
   )
 })
@@ -180,8 +177,7 @@ test("the viewer gets frames in CSS pixels, the page's state and its own tabs; i
     canGoForward: false,
     focus: { editable: false },
   }
-  const adapter = makeChromeAdapter()
-  stops.push(() => adapter.close())
+  const adapter = makeBrowseAdapter()
   const entry = browseEntry({ browse: A, targetID: "10" }, [10, 12])
   const viewer = watch(adapter, entry)
   stops.push(() => viewer.stop())
@@ -210,19 +206,19 @@ test("the viewer gets frames in CSS pixels, the page's state and its own tabs; i
 
   // A tap clicks in CSS pixels; on a field it tells the viewer to open the keyboard.
   fake.state.page = { ...fake.state.page, focus: { editable: true, field: "password" } }
-  await adapter.input!(entry, { type: "touch", phase: "began", x: 0.5, y: 0.25 })
-  await adapter.input!(entry, { type: "touch", phase: "ended", x: 0.5, y: 0.25 })
+  await adapter.input(entry, { type: "touch", phase: "began", x: 0.5, y: 0.25 })
+  await adapter.input(entry, { type: "touch", phase: "ended", x: 0.5, y: 0.25 })
   expect(fake.named("click").map((call) => call.arguments)).toEqual([{ tab: 10, x: 640, y: 200 }])
   await viewer.until(() => viewer.states.at(-1)?.editTaps === 1)
   expect(viewer.states.at(-1)?.focus).toEqual({ editable: true, field: "password" })
   // A finger that moves scrolls the page the other way, like a phone browser; held first, it drags.
-  await adapter.input!(entry, { type: "touch", phase: "began", x: 0.5, y: 0.5 })
-  await adapter.input!(entry, { type: "touch", phase: "moved", x: 0.5, y: 0.4 })
-  await adapter.input!(entry, { type: "touch", phase: "ended", x: 0.5, y: 0.4 })
+  await adapter.input(entry, { type: "touch", phase: "began", x: 0.5, y: 0.5 })
+  await adapter.input(entry, { type: "touch", phase: "moved", x: 0.5, y: 0.4 })
+  await adapter.input(entry, { type: "touch", phase: "ended", x: 0.5, y: 0.4 })
   browseSettings.holdMs = 0
-  await adapter.input!(entry, { type: "touch", phase: "began", x: 0.1, y: 0.1 })
-  await adapter.input!(entry, { type: "touch", phase: "moved", x: 0.3, y: 0.1 })
-  await adapter.input!(entry, { type: "touch", phase: "ended", x: 0.3, y: 0.1 })
+  await adapter.input(entry, { type: "touch", phase: "began", x: 0.1, y: 0.1 })
+  await adapter.input(entry, { type: "touch", phase: "moved", x: 0.3, y: 0.1 })
+  await adapter.input(entry, { type: "touch", phase: "ended", x: 0.3, y: 0.1 })
   expect(fake.named("scroll").map((call) => call.arguments)).toEqual([{ tab: 10, deltaX: 0, deltaY: 80 }])
   expect(fake.named("drag").map((call) => call.arguments)).toEqual([
     { tab: 10, from: { x: 128, y: 80 }, to: { x: 384, y: 80 } },
@@ -230,10 +226,10 @@ test("the viewer gets frames in CSS pixels, the page's state and its own tabs; i
   expect(fake.named("click")).toHaveLength(1)
   // A trackpad's flood of wheel events becomes one call per turn, with their deltas summed.
   fake.state.hold.add("scroll")
-  for (const dy of [0.1, 0.1, 0.05]) await adapter.input!(entry, { type: "scroll", x: 0.5, y: 0.5, dx: 0, dy })
+  for (const dy of [0.1, 0.1, 0.05]) await adapter.input(entry, { type: "scroll", x: 0.5, y: 0.5, dx: 0, dy })
   const held = Date.now() + 5_000
   while (fake.named("scroll").length < 2 && Date.now() < held) await Bun.sleep(5)
-  await adapter.input!(entry, { type: "scroll", x: 0.5, y: 0.5, dx: 0.01, dy: 0 })
+  await adapter.input(entry, { type: "scroll", x: 0.5, y: 0.5, dx: 0.01, dy: 0 })
   fake.release()
   await viewer.until(() => fake.named("scroll").length === 3)
   expect(fake.named("scroll").map((call) => call.arguments)).toEqual([
@@ -242,12 +238,12 @@ test("the viewer gets frames in CSS pixels, the page's state and its own tabs; i
     { tab: 10, deltaX: 12.8, deltaY: 120 },
   ])
   // Keys, text and navigation.
-  await adapter.input!(entry, { type: "key", key: "a", modifiers: ["meta", "shift"] })
-  await adapter.input!(entry, { type: "key", key: "Enter" })
-  await adapter.input!(entry, { type: "text", text: "senha-falsa" })
-  await adapter.input!(entry, { type: "navigate", action: "url", url: "127.0.0.1:5191/ajuda" })
-  await adapter.input!(entry, { type: "navigate", action: "reload" })
-  await adapter.input!(entry, { type: "button", button: "back" })
+  await adapter.input(entry, { type: "key", key: "a", modifiers: ["meta", "shift"] })
+  await adapter.input(entry, { type: "key", key: "Enter" })
+  await adapter.input(entry, { type: "text", text: "senha-falsa" })
+  await adapter.input(entry, { type: "navigate", action: "url", url: "127.0.0.1:5191/ajuda" })
+  await adapter.input(entry, { type: "navigate", action: "reload" })
+  await adapter.input(entry, { type: "button", button: "back" })
   expect(fake.named("press").map((call) => call.arguments)).toEqual([
     { tab: 10, key: "Meta+Shift+a" },
     { tab: 10, key: "Enter" },
@@ -259,8 +255,7 @@ test("the viewer gets frames in CSS pixels, the page's state and its own tabs; i
     { tab: 10, action: "back", waitUntil: "commit" },
   ])
   // Another of its tabs from the tab menu; never another session's, nor a lent or CLI tab it does not hold.
-  for (const target of ["13", "11", "15", "12"])
-    await adapter.input!(entry, { type: "navigate", action: "tab", target })
+  for (const target of ["13", "11", "15", "12"]) await adapter.input(entry, { type: "navigate", action: "tab", target })
   await viewer.until(
     () => viewer.states.at(-1)?.targetID === "12" && fake.named("screenshot").at(-1)?.arguments.tab === 12,
   )
@@ -269,30 +264,27 @@ test("the viewer gets frames in CSS pixels, the page's state and its own tabs; i
   )
   // The resource gains a tab (the hub tells the view): Alexandre's pick stays, and the tab menu shows it.
   const grown = { ...entry, tabs: [{ tab: 10 }, { tab: 12 }, { tab: 14 }] }
-  await adapter.update!(grown)
+  await adapter.update(grown)
   await viewer.until(() => viewer.states.at(-1)?.tabs.length === 3)
   expect(viewer.states.at(-1)?.targetID).toBe("12")
   // His pick goes to another session: the view follows the resource's tab again.
-  await adapter.update!({ ...grown, tabs: [{ tab: 10 }, { tab: 14 }] })
+  await adapter.update({ ...grown, tabs: [{ tab: 10 }, { tab: 14 }] })
   await viewer.until(() => viewer.states.at(-1)?.targetID === "10" && viewer.states.at(-1)?.tabs.length === 2)
   expect(JSON.stringify(viewer.states)).not.toContain(token)
-  // "Abrir no Chrome": browse brings no tab forward, so focus fails and the Mac app selects the tab itself.
-  await expect(adapter.focus!(entry)).rejects.toThrow("O browse não traz abas para a frente")
 })
 
 test("while a handoff waits the viewer keeps to its tab, cannot navigate, and ends when that tab closes", async () => {
   Object.assign(browseSettings, { controlledMs: 10, watchingMs: 10, stateMs: 0 })
   const fake = await relay()
   fake.state.tabs = relayTabs()
-  const adapter = makeChromeAdapter()
-  stops.push(() => adapter.close())
+  const adapter = makeBrowseAdapter()
   const free = browseEntry({ browse: A, targetID: "12" }, [10, 12])
   const viewer = watch(adapter, free)
   stops.push(() => viewer.stop())
   await viewer.until(() => viewer.states.at(-1)?.tabs.length === 2)
   // A handoff starts on tab 10 (the hub calls `update` with the entry's handoff and locks): only that tab, no navigation.
   const locked = handoffEntry({ browse: A, targetID: "10" }, [10, 12])
-  await adapter.update!(locked)
+  await adapter.update(locked)
   await viewer.until(
     () => viewer.states.at(-1)?.targetID === "10" && fake.named("screenshot").at(-1)?.arguments.tab === 10,
   )
@@ -300,13 +292,13 @@ test("while a handoff waits the viewer keeps to its tab, cannot navigate, and en
   const navigations = fake.named("navigate").length
   for (const action of ["url", "back", "forward", "reload", "tab"] as const)
     await expect(
-      adapter.input!(locked, { type: "navigate", action, url: "https://example.com", target: "12" }),
+      adapter.input(locked, { type: "navigate", action, url: "https://example.com", target: "12" }),
     ).rejects.toThrow("not_allowed")
-  await expect(adapter.input!(locked, { type: "button", button: "back" })).rejects.toThrow("not_allowed")
+  await expect(adapter.input(locked, { type: "button", button: "back" })).rejects.toThrow("not_allowed")
   expect(fake.named("navigate")).toHaveLength(navigations)
   // Touches still go to its page: Continue is a click on the card.
-  await adapter.input!(locked, { type: "touch", phase: "began", x: 0.95, y: 0.9 })
-  await adapter.input!(locked, { type: "touch", phase: "ended", x: 0.95, y: 0.9 })
+  await adapter.input(locked, { type: "touch", phase: "began", x: 0.95, y: 0.9 })
+  await adapter.input(locked, { type: "touch", phase: "ended", x: 0.95, y: 0.9 })
   expect(fake.named("click").at(-1)?.arguments).toEqual({ tab: 10, x: 1216, y: 720 })
   // The handoff's tab closing ends the stream: it has no replacement.
   fake.state.tabs = fake.state.tabs.filter((tab) => tab.tab !== 10)
@@ -314,7 +306,7 @@ test("while a handoff waits the viewer keeps to its tab, cannot navigate, and en
 
   // Without a handoff, a followed tab that closes gives way to the one of its own a call used last.
   fake.state.tabs = relayTabs()
-  await adapter.forget!(free)
+  await adapter.forget(free)
   const other = watch(adapter, browseEntry({ browse: A, targetID: "12" }, [10, 12, 15]))
   stops.push(() => other.stop())
   await other.until(() => other.states.at(-1)?.targetID === "12")
@@ -327,29 +319,22 @@ test("while a handoff waits the viewer keeps to its tab, cannot navigate, and en
   ])
 })
 
-/** The real hub and Chrome adapter over the fake relay, as the plugin registers sessions' browse calls. */
-async function hubOver(fake: Awaited<ReturnType<typeof relay>>, file: string) {
-  const adapter = makeChromeAdapter()
-  stops.push(() => adapter.close())
-  const hub = createHub({
-    adapters: { "ios-simulator": adapter, "android-emulator": adapter, chrome: adapter },
-    secret: "hub-secret",
-    file,
-    machine: async () => undefined,
-  })
-  stops.push(() => hub.close())
+/** The real broker and browse adapter over the fake relay, as the plugin registers sessions' browse calls. */
+async function brokerOver(fake: Awaited<ReturnType<typeof relay>>, file: string) {
+  const broker = createBroker({ browse: makeBrowseAdapter(), file, machine: async () => undefined })
+  stops.push(() => broker.close())
   const use = (browse: string, targetID: string) =>
-    hub.register({ kind: "chrome", meta: { kind: "chrome", cdp: fake.endpoint, browse, targetID }, used: true })
+    broker.upsert({ kind: "chrome", meta: { kind: "chrome", cdp: fake.endpoint, browse, targetID }, used: true })
   const held = (browse: string) =>
-    hub.entries
-      .get(`chrome:browse:${browse}`)
-      ?.tabs?.map((item) => item.tab)
+    broker
+      .tabs(`chrome:browse:${browse}`)
+      .map((item) => item.tab)
       .toSorted((a, b) => a - b)
   const followed = (browse: string) => {
-    const meta = hub.entries.get(`chrome:browse:${browse}`)?.meta
-    return meta?.kind === "chrome" ? meta.targetID : undefined
+    const meta = broker.get(`chrome:browse:${browse}`).meta
+    return meta.kind === "chrome" ? meta.targetID : undefined
   }
-  return { hub, use, held, followed }
+  return { broker, use, held, followed }
 }
 
 test("sessions sharing the relay: each resource holds the tabs its calls named or opened, and a tab is one's at a time", async () => {
@@ -358,33 +343,28 @@ test("sessions sharing the relay: each resource holds the tabs its calls named o
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "browse-tabs-"))
   stops.push(() => fs.rm(directory, { recursive: true, force: true }))
   const file = path.join(directory, "resources.json")
-  const { hub, use, held, followed } = await hubOver(fake, file)
+  const { broker, use, held, followed } = await brokerOver(fake, file)
   await use(A, "10")
   // A chosen id is followed, and held, as browse's integer.
   await use(A, "ajuda")
   await use(B, "13")
-  await hub.probe(["chrome"])
+  await broker.probe()
   expect([held(A), followed(A)]).toEqual([[10, 12, 14], "12"])
   expect([held(B), followed(B)]).toEqual([[13, 16], "13"])
   // B uses A's tab: it moves to B, which follows it; A keeps the rest.
   await use(B, "10")
-  await hub.probe(["chrome"])
+  await broker.probe()
   expect([held(A), followed(A)]).toEqual([[12, 14], "12"])
   expect([held(B), followed(B)]).toEqual([[10, 13, 16], "10"])
   // A chosen id the relay does not list changes nothing.
   await use(A, "inbox")
   expect([held(A), followed(A)]).toEqual([[12, 14], "12"])
 
-  // While Alexandre controls A the hub's locks name its tabs, for the plugin to refuse every session's calls on them.
-  await hub.control(`chrome:browse:${A}`, "take")
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: hub.fetch, websocket: hub.websocket })
-  stops.push(() => server.stop(true))
-  const locks = (await fetch(`http://127.0.0.1:${server.port}/admin/locks`, {
-    headers: { authorization: "Bearer hub-secret" },
-  }).then((response) => response.json())) as { locks: Lock[] }
-  expect(locks.locks.map((lock) => lock.tabs)).toEqual([[{ tab: 12, id: "ajuda" }, { tab: 14 }]])
+  // While Alexandre controls A the locks name its tabs, for the plugin to refuse every session's calls on them.
+  await broker.control(`chrome:browse:${A}`, "take")
+  expect(broker.locks().map((lock) => lock.tabs)).toEqual([[{ tab: 12, id: "ajuda" }, { tab: 14 }]])
 
-  // Tabs survive a restart of the hub.
+  // Tabs survive a restart of the server.
   const deadline = Date.now() + 5_000
   while (
     !(
@@ -395,8 +375,8 @@ test("sessions sharing the relay: each resource holds the tabs its calls named o
     Date.now() < deadline
   )
     await Bun.sleep(20)
-  const restarted = await hubOver(fake, file)
-  await restarted.hub.start()
+  const restarted = await brokerOver(fake, file)
+  await restarted.broker.start()
   expect(restarted.held(B)).toEqual([10, 13, 16])
 })
 
@@ -405,22 +385,22 @@ test("registrations while a probe runs are kept: their tabs stay, and a resource
   fake.state.tabs = [...relayTabs(), { tab: 98, url: "https://loja.example/", title: "Loja" }]
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), "browse-tabs-"))
   stops.push(() => fs.rm(directory, { recursive: true, force: true }))
-  const { hub, use, held, followed } = await hubOver(fake, path.join(directory, "resources.json"))
+  const { broker, use, held, followed } = await brokerOver(fake, path.join(directory, "resources.json"))
   await use(A, "98")
   await use(B, "10")
-  await hub.probe(["chrome"])
+  await broker.probe()
   // A's only tab closes, and a probe starts: it will find A gone and B as it was. Meanwhile A names 12 and B 13.
   fake.state.tabs = relayTabs()
   fake.state.hold.add("tabs")
   const lists = fake.named("tabs").length
-  const probing = hub.probe(["chrome"])
+  const probing = broker.probe()
   const deadline = Date.now() + 5_000
   while (fake.named("tabs").length === lists && Date.now() < deadline) await Bun.sleep(5)
   await use(A, "12")
   await use(B, "13")
   fake.release()
   await probing
-  await hub.probe(["chrome"])
+  await broker.probe()
   expect([held(A), followed(A)]).toEqual([[12], "12"])
   expect([held(B), followed(B)]).toEqual([[10, 13, 14, 16], "13"])
 })

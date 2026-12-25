@@ -35,7 +35,7 @@ test("the handoff list, its changes, the resource and the stream messages decode
     "failed",
   ])
   const resource = Schema.decodeUnknownSync(Resources.Resource)(await fixture("resource"))
-  expect(resource.capabilities).toEqual({ navigation: false, tabs: false, focus: true })
+  expect(resource.capabilities).toEqual({ navigation: false, tabs: false, focus: true, control: true })
   expect(resource.meta).toMatchObject({ kind: "chrome", browse: "github-login" })
   expect(resource.handoff?.id).toBe(listed.data[0]?.id)
   expect(resource.machine).toBe(resource.handoff?.machine)

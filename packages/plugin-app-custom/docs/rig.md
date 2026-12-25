@@ -9,5 +9,5 @@ on the iPhone), as the queue's contract between the rig, this plugin and MyAgent
   it beyond its being JSON. Without `rig` on the PATH: `unavailable` `{ reason: "missing" }`; when it does not end in
   time, ends with another code or prints something that is not JSON: `unavailable` `{ reason: "failed" }`. The apps
   read it when the queue opens and every few seconds while it is visible; there is no event.
-- **Devices.** The rig names its emulators and simulators `rig-…`: the resources hub never offers to shut one down
-  (`resources.md`, "Stop").
+- **Devices.** The allocations of the same status are session resources, seen and controlled from the apps
+  ([resources.md](resources.md), "Rig").

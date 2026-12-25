@@ -2,47 +2,43 @@ import { expect, test } from "bun:test"
 import { Effect, Exit, Scope } from "effect"
 import { browseOwner } from "../src/browser-handoff/calls"
 import { makeBrowseResources } from "../src/resources/browse"
-import type { Lock, Upsert } from "../src/resources/hub/hub"
-import { HubError } from "../src/resources/supervisor"
+import type { Upsert } from "../src/resources/broker"
+import type { Lock } from "../src/resources/lock"
 
 const run = <A, E>(effect: Effect.Effect<A, E>) => Effect.runPromise(effect)
 const S = "ses_agent"
 const owner = browseOwner(S)
 const cdp = "http://127.0.0.1:19988"
 
-/** The plugin's side of a session's browse resource, over a fake hub. */
+/** The plugin's side of a session's browse resource, over a fake broker. */
 async function setup(
   options: {
     readonly locks?: Lock[]
-    /** Replaces the hub's answers (a hub that is down, hangs or refuses). */
-    readonly hub?: "down" | "hangs" | "remote unreachable"
+    /** How the registrations fare: browse's relay refuses, or does not answer. */
+    readonly relay?: "down" | "hangs"
   } = {},
 ) {
   const scope = await run(Scope.make())
   const upserts: Upsert[] = []
   let asked = 0
-  const broken = async () => {
-    if (options.hub === "down") throw new HubError("hub", "Resources hub unavailable")
-    if (options.hub === "hangs") await new Promise(() => undefined)
-  }
   const browse = makeBrowseResources({
-    hub: {
+    broker: {
       upsert: async (input) => {
         upserts.push(input)
-        await broken()
+        if (options.relay === "down") throw new Error("O browse não responde")
+        if (options.relay === "hangs") await new Promise(() => undefined)
         return {} as never
       },
-      locks: async () => {
+      locks: () => {
         asked++
-        await broken()
-        return options.hub === "remote unreachable" ? undefined : (options.locks ?? [])
+        return options.locks ?? []
       },
     },
     family: () => Effect.succeed({ root: "ses_root" }),
     scope,
     endpoint: async () => cdp,
     graceMs: 30,
-    timeouts: { locks: 50, write: 50 },
+    writeTimeout: 50,
   })
   return { browse, upserts, asked: () => asked, close: () => run(Scope.close(scope, Exit.void)) }
 }
@@ -77,7 +73,7 @@ test("a call that runs past the grace period registers its tab as in use, and it
   ])
   await run(browse.after(done("c1", "browse.type", { tab: 7, text: "senha-secreta" }, { typed: 13 })))
   expect(upserts.at(-1)?.activity).toEqual({ call: "c1", command: "browse type", running: false })
-  // The arguments never reach the hub.
+  // The arguments never reach the broker.
   expect(JSON.stringify(upserts)).not.toContain("senha")
   await close()
 })
@@ -94,7 +90,7 @@ test("the tab a call opens comes from its result, also with browse's warnings af
   const named = { action: "new", id: "work-mail", url: "https://mail.example" }
   await run(browse.before(call("t", "browse_tabs", named)))
   await run(browse.after(done("t", "browse_tabs", named, { tab: 11, id: "work-mail", url: "about:blank" })))
-  // A chosen id: as browse's integer when the result says it, else as named (the hub resolves it).
+  // A chosen id: as browse's integer when the result says it, else as named (the broker resolves it).
   await run(browse.before(call("g", "browse_navigate", { tab: "work-mail", url: "https://mail.example/inbox" })))
   await run(browse.after(done("g", "browse_navigate", { tab: "work-mail", url: "x" }, { tab: 11, url: "x" })))
   await run(browse.before(call("c", "browse_click", { tab: "work-mail", ref: "e3" })))
@@ -180,9 +176,9 @@ test("while Alexandre controls a session's browse resource its calls are refused
   await close()
 })
 
-test("a hub that is down, hangs or cannot be reached never refuses or holds the agent's browse calls", async () => {
-  for (const hub of ["down", "hangs", "remote unreachable"] as const) {
-    const { browse, upserts, close } = await setup({ hub })
+test("a relay that is down or hangs never refuses or holds the agent's browse calls", async () => {
+  for (const relay of ["down", "hangs"] as const) {
+    const { browse, upserts, close } = await setup({ relay })
     const started = Date.now()
     // Every step of a call's life goes through: the lock check, the registration while it runs, its end.
     for (const [id, tool, input] of [
@@ -193,9 +189,9 @@ test("a hub that is down, hangs or cannot be reached never refuses or holds the 
       await Bun.sleep(80)
       expect(Exit.isSuccess(await Effect.runPromiseExit(browse.after(done(id, tool, input, { tab: 7 }))))).toBe(true)
     }
-    // Each wait is cut short: two calls with their grace periods, not the hub's own timeouts.
+    // Each wait is cut short: two calls with their grace periods, not the relay's own timeouts.
     expect(Date.now() - started).toBeLessThan(1_500)
-    // The writes were attempted all the same (a hub that comes back gets them): the click's while it ran and both ends.
+    // The writes were attempted all the same (a relay that comes back gets them): the click's while it ran and both ends.
     expect(upserts).toHaveLength(3)
     await close()
   }

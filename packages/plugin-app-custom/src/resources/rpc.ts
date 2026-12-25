@@ -5,7 +5,7 @@ import { optional } from "@opencode/schema/schema"
 import { Schema } from "effect"
 
 /**
- * Contract shared by the plugin, the resources hub, the adapters and the iOS mirror
+ * Contract shared by the plugin, the resources broker, the adapters and the native apps' mirror
  * (`OpenCodeKit/SessionResources.swift`). Change it only compatibly: add optional fields, never rename or
  * narrow existing ones. The full specification lives in `docs/resources.md`.
  */
@@ -14,7 +14,7 @@ export const Kind = Schema.Literals(["ios-simulator", "android-emulator", "chrom
 })
 export type Kind = typeof Kind.Type
 
-/** `<kind>:<native id>`, for example `ios-simulator:4D3C…` or `chrome:abacato-login`. */
+/** `rig:<allocation id>` for a device of the rig, `chrome:browse:<owner>` for a session's browser tabs. Opaque to clients. */
 export const ID = Schema.String.check(Schema.isMinLength(3), Schema.isMaxLength(300)).annotate({
   identifier: "Resources.ID",
 })
@@ -43,17 +43,22 @@ export const Owner = Schema.Struct({
   /**
    * rev. 2026-11-18: how the owner is known. `command` (or absent, as on older servers): an agent command named the
    * resource. `process`: a process using it now (`Test`) carries the session in its environment
-   * (`OPENCODE_SESSION_ID`). `folder`: that process runs in a folder named after a session's worktree.
+   * (`OPENCODE_SESSION_ID`). `folder`: that process runs in a folder named after a session's worktree. `rig`: the rig
+   * gave the device to that session. `process` and `folder` come from older servers only.
    */
-  source: optional(Schema.Literals(["command", "process", "folder"])),
+  source: optional(Schema.Literals(["command", "process", "folder", "rig"])),
   /** rev. 2026-11-18: a guess (`source: folder`): the app says "provável". */
   probable: optional(Schema.Boolean),
+  /**
+   * The server (`custom.instance`) `sessionID` belongs to, when the rig knows it. Another server's session has no
+   * family here: `rootSessionID` is then `sessionID` itself, and the app matches it with the family it has.
+   */
+  instanceID: optional(Schema.String),
 }).annotate({ identifier: "Resources.Owner" })
 
 /**
- * rev. 2026-11-18: a process on the hub's machine using the resource now, outside any agent command the plugin saw (a
- * test run's `xcodebuild`, Appium, `adb -s … instrument`, `dotnet test`): "Em uso por teste". Orphaned processes (whose
- * parent is gone) and the hubs' own helpers do not count.
+ * rev. 2026-11-18, older servers only: a process using the resource outside any agent command the plugin saw (a test
+ * run's `xcodebuild`, Appium, `adb -s … instrument`, `dotnet test`): "Em uso por teste".
  */
 export interface Test extends Schema.Schema.Type<typeof Test> {}
 export const Test = Schema.Struct({
@@ -90,6 +95,8 @@ export const IOSSimulatorMeta = Schema.Struct({
   /** Device type, for example `iPhone 17`. */
   device: optional(Schema.String),
   runtime: optional(Schema.String),
+  /** The rig's machine that runs it. */
+  machine: optional(Schema.String),
 }).annotate({ identifier: "Resources.IOSSimulatorMeta" })
 
 export interface AndroidEmulatorMeta extends Schema.Schema.Type<typeof AndroidEmulatorMeta> {}
@@ -102,6 +109,8 @@ export const AndroidEmulatorMeta = Schema.Struct({
   grpcPort: optional(Schema.Int),
   /** Device model, for example `Pixel 9`. */
   device: optional(Schema.String),
+  /** The rig's machine that runs it. */
+  machine: optional(Schema.String),
 }).annotate({ identifier: "Resources.AndroidEmulatorMeta" })
 
 export interface ChromeMeta extends Schema.Schema.Type<typeof ChromeMeta> {}
@@ -154,7 +163,7 @@ export const Activity = Schema.Struct({
 
 /**
  * rev. 2026-11-07 (`browse-handoff-remoto.md`): what the viewer may offer, beyond watching and touching. `false` means
- * the hub refuses it (`error not_allowed`), so the viewer hides it; absent means allowed, as on every resource before.
+ * the broker refuses it (`error not_allowed`), so the viewer hides it; absent means allowed, as on every resource before.
  */
 export interface Capabilities extends Schema.Schema.Type<typeof Capabilities> {}
 export const Capabilities = Schema.Struct({
@@ -169,9 +178,11 @@ export const Capabilities = Schema.Struct({
   focus: optional(Schema.Boolean),
   /**
    * rev. 2026-11-11: `stop` (shut the emulator down, `custom.resources/stop`). Like `focus`, offered only when `true`:
-   * Android emulators known by their AVD. The hub still refuses it while one is not running or is in use.
+   * older servers offer it on Android emulators; this one never does (the rig owns its devices).
    */
   stop: optional(Schema.Boolean),
+  /** Taking control. `false` on a device the rig runs a test on: it can only be watched. */
+  control: optional(Schema.Boolean),
 }).annotate({ identifier: "Resources.Capabilities" })
 
 /** rev. 2026-11-07: the browse handoff a `chrome:browse:<owner>` resource waits on (`browse-handoff-remoto.md`). */
@@ -185,7 +196,7 @@ export const Handoff = Schema.Struct({
   since: Schema.Number,
   /**
    * The machine the tab's Chrome runs on (`machine.ts`: SHA-256 of its `IOPlatformUUID`), present only when the plugin
-   * can vouch for it: the browse relay runs on the hub's Mac and accepts browsers on loopback only. The Mac app shows
+   * can vouch for it: the browse relay runs on the server's Mac and accepts browsers on loopback only. The Mac app shows
    * "Abrir no Chrome" only when it equals its own.
    */
   machine: optional(Schema.String),
@@ -219,13 +230,13 @@ export const Resource = Schema.Struct({
   discoveredAt: Schema.Number,
   lastUsedAt: Schema.Number,
   updatedAt: Schema.Number,
-  /** Whether the hub can stream it live and accept input (an adapter implements them). */
+  /** Whether it can be streamed live and takes input now. */
   live: Schema.Struct({ stream: Schema.Boolean, input: Schema.Boolean }),
   /** The agents' latest shell commands that named it, newest first; absent until one does (and on older hubs). */
   activity: optional(Schema.Array(Activity)),
   /**
-   * rev. 2026-11-07: see `Capabilities`; present on `chrome:browse:<owner>` resources only (rev. 2026-11-09:
-   * `browseCapabilities` while no handoff waits, `handoffCapabilities` while one does), absent on older hubs.
+   * rev. 2026-11-07: see `Capabilities`. `chrome:browse:<owner>` resources: `browseCapabilities` while no handoff waits,
+   * `handoffCapabilities` while one does. Rig devices: `control` only.
    */
   capabilities: optional(Capabilities),
   /** rev. 2026-11-07: present on a `chrome:browse:<owner>` resource while a browse handoff waits on its tab. */
@@ -235,6 +246,8 @@ export const Resource = Schema.Struct({
    * keeps it while a handoff waits): the Mac app offers "Abrir no Chrome" only when it equals its own.
    */
   machine: optional(Schema.String),
+  /** The rig's machine that runs the device (`mac`, `ms-01`…); absent on browse resources. */
+  node: optional(Schema.String),
 }).annotate({ identifier: "Resources.Resource" })
 
 /**
@@ -242,10 +255,20 @@ export const Resource = Schema.Struct({
  * control, may navigate and switch among the session's own tabs (browse keeps each to its allowlist), and on the Mac
  * bring the tab to the front.
  */
-export const browseCapabilities = { navigation: true, tabs: true, focus: true } as const satisfies Capabilities
+export const browseCapabilities = {
+  navigation: true,
+  tabs: true,
+  focus: true,
+  control: true,
+} as const satisfies Capabilities
 
 /** While a browse handoff waits: only its tab, no navigation (`browse-handoff-remoto.md`, section 3). */
-export const handoffCapabilities = { navigation: false, tabs: false, focus: true } as const satisfies Capabilities
+export const handoffCapabilities = {
+  navigation: false,
+  tabs: false,
+  focus: true,
+  control: true,
+} as const satisfies Capabilities
 
 /**
  * rev. 2026-11-07: `end` reasons a viewer of a browse handoff's resource receives when the handoff stops waiting. Since
@@ -305,10 +328,6 @@ export const limits = {
   activityMaxAgeMs: 24 * 3_600_000,
   /** rev. 2026-11-18: an owner that has not used the resource for this long is no longer its owner. */
   ownerIdleMs: 12 * 3_600_000,
-  /** rev. 2026-11-18: how often the hub lists what runs on its machine (simulators booted, emulators attached). */
-  inventoryMs: 15_000,
-  /** rev. 2026-11-18: how often the hub reads its machine's processes (one `ps`) to find the resources tests use. */
-  processesMs: 10_000,
 }
 
 export const FocusInput = Schema.Struct({ id: ID }).annotate({ identifier: "Resources.FocusInput" })
@@ -359,10 +378,9 @@ export const Definition = Rpc.define({
     },
     /**
      * rev. 2026-11-07 (`browse-handoff-remoto.md`): brings the resource's tab to the front of its window and that window
-     * to the front of its browser, for "Abrir no Chrome" on the Mac (which then activates the browser app). Only
-     * resources with `capabilities.focus: true`, only while their handoff waits, only their own tab:
-     * `unavailable { reason: "unsupported" }` otherwise (`not_found` once the resource is gone). Since rev. 2026-11-16
-     * (browse 0.1.0, which brings no tab forward) it answers `failed`, and the Mac app selects the tab itself.
+     * to the front of its browser, for "Abrir no Chrome" on the Mac. browse brings no tab forward, so it always answers
+     * `unavailable`: `failed` for a resource with `capabilities.focus: true`, whose tab the Mac app then selects itself,
+     * `unsupported` for any other and `not_found` once the resource is gone.
      */
     focus: {
       input: Schema.toStandardSchemaV1(FocusInput),
@@ -370,17 +388,15 @@ export const Definition = Rpc.define({
       errors: error,
     },
     /**
-     * rev. 2026-11-11: shuts down an Android emulator of the hub's Mac (`adb emu kill`), whose AVD stays on disk. Only
-     * an emulator known by its AVD that runs there now, proven before the command (another machine's emulator is never
-     * a resource); `unavailable` `unsupported` for any other resource, `gone` when it is not running, `busy` while an
-     * agent uses it (state `agent`) or Alexandre controls it.
+     * rev. 2026-11-11: shut an emulator down. Kept for older clients: always `unavailable` `unsupported`, since the rig
+     * owns its devices.
      */
     stop: {
       input: Schema.toStandardSchemaV1(Schema.Struct({ id: ID })),
       output: Schema.toStandardSchemaV1(Schema.Struct({})),
       errors: error,
     },
-    /** Removes a resource from the lists; it reappears if an agent uses it again. */
+    /** Removes a browse resource from the lists until an agent uses it again; `unsupported` for the rig's devices. */
     dismiss: {
       input: Schema.toStandardSchemaV1(Schema.Struct({ id: ID })),
       output: Schema.toStandardSchemaV1(Schema.Struct({})),
