@@ -783,7 +783,7 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     assert!(bad_opt.message().contains("oversized_image"));
 
     // Unsupported audio in tool result rejected
-    let bad_audio = client
+    let bad_media = client
         .compile_request(
             &Request::messages(
                 model.clone(),
@@ -800,9 +800,9 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
                         "fetch",
                         ToolResultValue::Content {
                             value: vec![ToolResultContentPart::File {
-                                uri: Some("data:audio/mpeg;base64,AAECAw==".into()),
+                                uri: Some("data:application/zip;base64,AAECAw==".into()),
                                 data: None,
-                                mime: "audio/mpeg".into(),
+                                mime: "application/zip".into(),
                                 filename: None,
                             }],
                         },
@@ -813,9 +813,9 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
         )
         .unwrap_err();
     assert!(
-        bad_audio
+        bad_media
             .message()
-            .contains("Anthropic Messages does not support media type audio/mpeg")
+            .contains("Anthropic Messages does not support media type application/zip")
     );
 
     // Video inputs + foreign provider ref rejection
@@ -825,6 +825,7 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
     )
     .api_key("test")
     .model("video-model");
+    let custom_audio_model = custom_model.clone();
     let vid_req = Request::prompt_parts(
         custom_model,
         [
@@ -852,6 +853,54 @@ fn lowers_media_options_documents_videos_and_rejects_invalid_media() {
                 "source": { "type": "file", "file_id": "file_clip" }
             }
         ])
+    );
+
+    // Audio inputs, in a user message and in a tool result
+    let audio = json!({
+        "type": "audio",
+        "source": { "type": "base64", "media_type": "audio/wav", "data": "AAECAw==" }
+    });
+    let audio_compiled = client
+        .compile_request(
+            &Request::messages(
+                custom_audio_model,
+                [
+                    Message::user_parts([MediaPart::new(MediaAsset::from_base64(
+                        "AAECAw==",
+                        "audio/wav",
+                    ))
+                    .into()]),
+                    Message::assistant(AssistantMessage::new(vec![
+                        AssistantContentPart::ToolCall(ToolCallPart::new(
+                            "clip",
+                            "read",
+                            json!({}),
+                        )),
+                    ])),
+                    Message::tool(ToolResultPart::new(
+                        "clip",
+                        "read",
+                        ToolResultValue::Content {
+                            value: vec![ToolResultContentPart::File {
+                                uri: Some("data:audio/wav;base64,AAECAw==".into()),
+                                data: None,
+                                mime: "audio/wav".into(),
+                                filename: None,
+                            }],
+                        },
+                    )),
+                ],
+            )
+            .cache(CachePolicy::None),
+        )
+        .unwrap();
+    assert_eq!(
+        audio_compiled.body["messages"][0]["content"],
+        json!([audio])
+    );
+    assert_eq!(
+        audio_compiled.body["messages"][2]["content"][0]["content"],
+        json!([audio])
     );
 
     let foreign_err = client

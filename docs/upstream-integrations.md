@@ -117,6 +117,16 @@ subagent depth limit (2.6.3) still reads the unmodified policy. The worktree hin
 `packages/core/src/tool/plugin/opencode.ts` picks it from the tools present in the request. Retire this adaptation
 when upstream supports provider-scoped tool discovery.
 
+Audio on the Anthropic Messages protocol. Files: `packages/core/src/session/model-request.ts` (`messages` joins the APIs
+that can carry audio), `packages/ai/src/protocols/anthropic-messages.ts` and its Rust counterpart
+`packages/ai-rs/crates/opencode-ai/src/protocols/anthropic_messages.rs` (an inline `audio` block, in user messages and
+tool results), their changelogs and tests. The Antigravity worker speaks Messages, and Gemini takes audio, but Core
+replaced every audio file with an error before the request left. The audio block is not part of Anthropic's API, so it
+only goes to a model whose `capabilities.input` lists `audio`; on 2026-12-26 no models.dev model on an Anthropic package
+did, which leaves the models that declare it in `opencode.json`. The plugin cannot provide it: Core's check runs after
+the `context` hook, and a tool result only carries what the protocol serializes. Exit: upstream carries audio on
+Messages.
+
 Plugin context extensions. Files: `packages/core/src/plugin/host.ts`;
 `packages/plugin/src/{job,mcp,message,request}.ts`,
 `packages/plugin/src/{effect,promise}/{job,message,request,mcp,plugin,session,index}.ts` and `promise/adapter.ts`; test
@@ -358,6 +368,15 @@ prefixes. A new entry also needs its reason and exit condition above; the `#` li
 # Antigravity direct tools (packages/plugin/src/{effect,promise}/session.ts are listed under Plugin context extensions)
 packages/core/src/session/context.ts
 packages/core/test/session-runner.test.ts
+# Audio on the Anthropic Messages protocol
+packages/core/src/session/model-request.ts
+packages/core/test/session-model-request.test.ts
+packages/ai/src/protocols/anthropic-messages.ts
+packages/ai/test/provider/anthropic-messages.test.ts
+packages/ai/CHANGELOG.md
+packages/ai-rs/crates/opencode-ai/src/protocols/anthropic_messages.rs
+packages/ai-rs/crates/opencode-ai-replay/tests/anthropic_messages.rs
+packages/ai-rs/crates/opencode-ai/CHANGELOG.md
 # Plugin context extensions (Remaining customizations)
 packages/core/src/plugin/host.ts
 packages/plugin/src/job.ts

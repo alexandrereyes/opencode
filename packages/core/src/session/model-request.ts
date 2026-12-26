@@ -168,7 +168,7 @@ const XAI_IMAGE_MIMES = new Set(["image/png", "image/jpeg", "image/webp"])
 
 // Which APIs can carry audio and video at all; whether a model accepts them comes from its input modalities. Other
 // APIs reject them, even for a model that lists the modality (e.g. a Gemini model behind an OpenAI Chat-compatible route).
-const AUDIO_APIS = new Set(["generate-content", "interactions", "responses"])
+const AUDIO_APIS = new Set(["generate-content", "interactions", "messages", "responses"])
 const VIDEO_APIS = new Set(["generate-content", "interactions"])
 
 type MediaUpdate = string | { readonly mime: string } | undefined

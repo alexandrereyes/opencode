@@ -1704,6 +1704,26 @@ fn lower_media(
         return Ok(Value::Object(obj));
     }
 
+    // Not in Anthropic's API: Messages-compatible hosts of models that hear take audio in the shape of an image block.
+    if mime.starts_with("audio/") {
+        let data = part.media.inline_base64().ok_or_else(|| {
+            AiError::invalid_request(format!(
+                "Messages audio requires inline media (bytes or base64); {:?} sources must be materialized first",
+                part.media.source
+            ))
+        })?;
+        let mut obj = Map::new();
+        obj.insert("type".into(), Value::String("audio".into()));
+        obj.insert(
+            "source".into(),
+            json!({ "type": "base64", "media_type": mime, "data": data }),
+        );
+        if let Some(cc) = cache_ctrl {
+            obj.insert("cache_control".into(), cc);
+        }
+        return Ok(Value::Object(obj));
+    }
+
     let metadata_key = request.model.metadata_key();
     let options = decode_media_options(part.native.as_ref().and_then(|m| m.get(metadata_key)))?;
 

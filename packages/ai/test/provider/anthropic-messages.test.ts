@@ -830,14 +830,14 @@ describe("Anthropic Messages route", () => {
               id: "call_1",
               name: "fetch",
               resultType: "content",
-              result: [{ type: "file", uri: "data:audio/mpeg;base64,AAECAw==", mime: "audio/mpeg" }],
+              result: [{ type: "file", uri: "data:application/zip;base64,AAECAw==", mime: "application/zip" }],
             }),
           ],
           cache: "none",
         }),
       ).pipe(Effect.flip)
 
-      expect(error.message).toContain("Anthropic Messages does not support media type audio/mpeg")
+      expect(error.message).toContain("Anthropic Messages does not support media type application/zip")
     }),
   )
 
@@ -961,6 +961,32 @@ describe("Anthropic Messages route", () => {
         }),
       )
       expect(native.body.messages).toEqual([{ role: "user", content: [video] }])
+    }),
+  )
+
+  it.effect("serializes Messages audio inputs", () =>
+    Effect.gen(function* () {
+      const audio = { type: "audio", source: { type: "base64", media_type: "audio/wav", data: "AAECAw==" } }
+      const prepared = yield* compileRequest(
+        ai.request({
+          model: customModel,
+          messages: [
+            Message.user(
+              MediaPart.make(Media.base64("AAECAw==", "audio/wav"), { cache: new CacheHint({ type: "ephemeral" }) }),
+            ),
+            Message.assistant([ToolCallPart.make({ id: "clip", name: "read", input: {} })]),
+            Message.tool({
+              id: "clip",
+              name: "read",
+              resultType: "content",
+              result: [{ type: "file", uri: "data:audio/wav;base64,AAECAw==", mime: "audio/wav" }],
+            }),
+          ],
+          cache: "none",
+        }),
+      )
+      expect(prepared.body.messages[0]?.content).toEqual([{ ...audio, cache_control: { type: "ephemeral" } }])
+      expect(expectToolResult(prepared.body).content).toEqual([audio])
     }),
   )
 

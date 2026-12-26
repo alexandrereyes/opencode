@@ -117,6 +117,13 @@ type AnthropicVideoBlock = {
   readonly cache_control?: AnthropicCacheControl
 }
 
+// Not in Anthropic's API: Messages-compatible hosts of models that hear take audio in the shape of an image block.
+type AnthropicAudioBlock = {
+  readonly type: "audio"
+  readonly source: { readonly type: "base64"; readonly media_type: string; readonly data: string }
+  readonly cache_control?: AnthropicCacheControl
+}
+
 // SDK: Base64PDFSource:209 {type:"base64", media_type:"application/pdf", data}, PlainTextSource:2716 {type:"text", media_type:"text/plain", data},
 // SDK: URLPDFSource:3823 {type:"url", url}, FileDocumentSource:2344 {type:"file", file_id}, ContentBlockSource:2266 {type:"content", content}
 // SDK: DocumentBlockParam:2297 {source: 5-way union, cache_control, citations, context, title}
@@ -165,7 +172,9 @@ type AnthropicToolResultBlock = {
   readonly tool_use_id: string
   readonly content:
     | string
-    | ReadonlyArray<AnthropicTextBlock | AnthropicImageBlock | AnthropicDocumentBlock | AnthropicVideoBlock>
+    | ReadonlyArray<
+        AnthropicTextBlock | AnthropicImageBlock | AnthropicDocumentBlock | AnthropicVideoBlock | AnthropicAudioBlock
+      >
   readonly is_error?: boolean
   readonly cache_control?: AnthropicCacheControl
 }
@@ -175,6 +184,7 @@ type AnthropicUserBlock =
   | AnthropicImageBlock
   | AnthropicDocumentBlock
   | AnthropicVideoBlock
+  | AnthropicAudioBlock
   | AnthropicToolResultBlock
 const AnthropicCompactionBlock = Schema.Struct({
   type: Schema.Literal("compaction"),
@@ -587,6 +597,14 @@ const lowerMedia = Effect.fnUntraced(function* (part: MediaPart, request: LLMReq
       source,
       ...(cacheControlValue === undefined ? {} : { cache_control: cacheControlValue }),
     } satisfies AnthropicVideoBlock
+  }
+  if (mime.startsWith("audio/")) {
+    const inline = yield* ProviderShared.requireInlineMedia("Messages audio", part.media)
+    return {
+      type: "audio" as const,
+      source: { type: "base64" as const, media_type: mime, data: inline.base64 },
+      ...(cacheControlValue === undefined ? {} : { cache_control: cacheControlValue }),
+    } satisfies AnthropicAudioBlock
   }
   const options = yield* decodeMediaOptions(
     part.native?.[request.model.api.metadataKey ?? request.model.provider] ?? {},
