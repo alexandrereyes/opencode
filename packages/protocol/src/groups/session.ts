@@ -803,6 +803,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
         params: { sessionID: Session.ID },
         payload: Schema.Struct({
           prompt: Schema.String,
+          model: Model.Ref.pipe(Schema.optional),
           files: PromptInput.Prompt.fields.files,
           skills: PromptInput.Prompt.fields.skills,
         }),
@@ -818,7 +819,7 @@ export const makeSessionGroup = <I extends HttpApiMiddleware.AnyId, S, FormI ext
             identifier: "session.generate",
             summary: "Generate text from session context",
             description:
-              "Generate transient text from the current session context without mutating session history. Its tokens and cost count toward the session's totals.",
+              "Generate transient text from the current session context without mutating session history. An optional model and variant apply only to this request. Its tokens and cost count toward the session's totals.",
           }),
         ),
     )

@@ -329,6 +329,7 @@ export type SessionInboxUpdateOperation<E = never> = (
 export type SessionGenerateInput = {
   readonly sessionID: Session.ID
   readonly prompt: string
+  readonly model?: Model.Ref | undefined
   readonly files?: ReadonlyArray<PromptInput.FileAttachment> | undefined
   readonly skills?: ReadonlyArray<PromptInput.SkillAttachment> | undefined
 }

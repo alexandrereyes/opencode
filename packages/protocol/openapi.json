@@ -4256,7 +4256,7 @@
             }
           }
         },
-        "description": "Generate transient text from the current session context without mutating session history. Its tokens and cost count toward the session's totals.",
+        "description": "Generate transient text from the current session context without mutating session history. An optional model and variant apply only to this request. Its tokens and cost count toward the session's totals.",
         "summary": "Generate text from session context",
         "requestBody": {
           "content": {
@@ -4266,6 +4266,16 @@
                 "properties": {
                   "prompt": {
                     "type": "string"
+                  },
+                  "model": {
+                    "anyOf": [
+                      {
+                        "$ref": "#/components/schemas/Model.Ref"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
                   },
                   "files": {
                     "type": "array",

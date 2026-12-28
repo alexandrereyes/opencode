@@ -1138,7 +1138,11 @@ test("session methods use the public HTTP contract", async () => {
     text: "Hello",
     resume: false,
   })
-  const generated = await client.session.generate({ sessionID: "ses_test", prompt: "Summarize this session" })
+  const generated = await client.session.generate({
+    sessionID: "ses_test",
+    prompt: "Summarize this session",
+    model: { providerID: "anthropic", id: "claude", variant: "low" },
+  })
   const synthetic = await client.session.synthetic({
     sessionID: "ses_test",
     text: "Completed",
@@ -1190,6 +1194,12 @@ test("session methods use the public HTTP contract", async () => {
   expect(JSON.parse(body)).toEqual({
     text: "Hello",
     resume: false,
+  })
+  const generateBody = requests.find((request) => request.url.endsWith("/generate"))?.init?.body
+  if (typeof generateBody !== "string") throw new Error("Expected JSON generation request body")
+  expect(JSON.parse(generateBody)).toEqual({
+    prompt: "Summarize this session",
+    model: { providerID: "anthropic", id: "claude", variant: "low" },
   })
   const syntheticBody = requests.find((request) => request.url.endsWith("/synthetic"))?.init?.body
   if (typeof syntheticBody !== "string") throw new Error("Expected JSON synthetic request body")

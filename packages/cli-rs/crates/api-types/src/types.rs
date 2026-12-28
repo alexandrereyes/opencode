@@ -2330,6 +2330,7 @@ pub struct SessionInboxUpdateInput {
 pub struct SessionGenerateInput {
     pub session_id: SessionID,
     pub prompt: String,
+    pub model: Option<Option<ModelRef>>,
     pub files: Option<Vec<PromptInputFileAttachment>>,
     pub skills: Option<Vec<PromptInputSkillAttachment>>,
 }

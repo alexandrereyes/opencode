@@ -106,6 +106,11 @@ others: 39 files, +614, −34 and 71 files, +1200, −60):
 
 ### Remaining customizations
 
+Transient generation can select a model and reasoning variant for one request. The native clients can ask for a
+quick prediction with the conversation's context while the next regular message keeps the user's selection.
+The HTTP contract, generated clients, API reference and transport test below can revert together once upstream
+exposes the same per-request choice. The existing generation service already supports it.
+
 Antigravity's ACP bridge uses direct MCP tools. File: `packages/core/src/session/context.ts`; test in
 `packages/core/test/session-runner.test.ts`; hook declared in `packages/plugin/src/{effect,promise}/session.ts`.
 `context.ts` triggers the provider-scoped `experimental.tool.mode` hook, in the Effect and Promise session APIs, with
@@ -448,6 +453,17 @@ packages/protocol/openapi.json
 packages/client/src/promise/generated/types.ts
 packages/cli-rs/crates/api-types/src/types.rs
 packages/cli-rs/crates/plugin/src/script/opencode-plugin.d.ts
+# Per-request model for transient generation (OpenAPI, Promise types, Rust types and plugin declarations shared above)
+packages/protocol/src/groups/session.ts
+packages/core/src/plugin/skill/opencode/api/session/generate.md
+packages/client/src/effect/api/api.ts
+packages/client/src/effect/generated/client.ts
+packages/client/src/promise/generated/client.ts
+packages/client/test/promise.test.ts
+packages/cli-rs/crates/api-types/src/client.rs
+packages/cli-rs/crates/plugin/src/client-samples.json
+packages/cli-rs/crates/plugin/src/operations.json
+packages/cli-rs/crates/plugin/src/pipe/compat.js
 # Plugin.awaitActivation
 packages/server/src/handlers/mcp.ts
 packages/server/src/handlers/rpc.ts
