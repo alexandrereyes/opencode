@@ -41,6 +41,7 @@
     "./transcript/rpc": "./src/transcript/rpc.ts",
     "./quotes/rpc": "./src/quotes/rpc.ts",
     "./question-drafts/rpc": "./src/question-drafts/rpc.ts",
+    "./pinned-messages/rpc": "./src/pinned-messages/rpc.ts",
     "./live-activity/rpc": "./src/live-activity/rpc.ts",
     "./notifications/rpc": "./src/notifications/rpc.ts",
     "./watch/rpc": "./src/watch/rpc.ts",

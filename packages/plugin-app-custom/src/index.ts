@@ -30,6 +30,7 @@ import { registerResources } from "./resources/index.js"
 import { registerRig } from "./rig/index.js"
 import { registerQuotes } from "./quotes/index.js"
 import { registerQuestionDrafts } from "./question-drafts/index.js"
+import { registerPinnedMessages } from "./pinned-messages/index.js"
 import { registerLiveActivity } from "./live-activity/index.js"
 import { registerWatch } from "./watch/index.js"
 import { registerBrowserHandoffs, registerHandoffTool } from "./browser-handoff/index.js"
@@ -75,6 +76,7 @@ export default Plugin.define({
       yield* registerRig(ctx)
       yield* registerQuotes(ctx)
       yield* registerQuestionDrafts(ctx)
+      yield* registerPinnedMessages(ctx)
       yield* registerBrowserHandoffs(ctx)
       yield* registerToolDescriptions(ctx)
       yield* registerHost(ctx)
