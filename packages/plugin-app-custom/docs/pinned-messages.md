@@ -21,7 +21,8 @@ goes back to the model word for word.
   written. Until then `pin` answers `unsupported_message`.
 - **The restored text keeps each message's standing**: the user's words are the user's, the assistant's are not
   instructions from the user, and none of them is a new request, since the work may already be done.
-- Pinned text counts against the context window on every request after compaction; that is what the limits are for.
+- **Pinned text has no size limit**, per message or per session: the user decides what is worth keeping. It counts
+  against the context window on every request after compaction, so very large pins leave less room for the conversation.
 
 ## Contract
 
@@ -35,8 +36,7 @@ goes back to the model word for word.
 - Event `updated`: `{ sessionID, revision, pins, client? }` after every change, with the whole list. `client` is the
   opaque ID the calling client sent, so it can skip its own change. It reaches clients as
   `rpc.custom.pinned-messages.updated`.
-- Limits: `pinsPerSession` 20, `maxTextChars` 32,000 per message, `maxTotalChars` 80,000 per session, IDs up to 128
-  characters.
+- Limits: `pinsPerSession` 20, IDs up to 128 characters.
 
 ## Life of a pin
 

@@ -12,8 +12,6 @@ import { Schema } from "effect"
  */
 export const limits = {
   pinsPerSession: 20,
-  maxTextChars: 32_000,
-  maxTotalChars: 80_000,
   previewChars: 160,
   idLength: 128,
 }

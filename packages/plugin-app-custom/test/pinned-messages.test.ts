@@ -73,26 +73,16 @@ test("the preview is one short line that never splits a character", () => {
   expect(preview).toBe("x".repeat(limits.previewChars - 2) + "…")
 })
 
-test("each limit accepts its maximum and refuses one more", () => {
-  const many = (count: number, size: number) =>
-    Array.from({ length: count }, (_, index) => user(`msg_${index}`, "x".repeat(size)))
-  const full = pinned(...many(limits.pinsPerSession, 1))
+test("the number of pins is limited, but not their size", () => {
+  const full = pinned(...Array.from({ length: limits.pinsPerSession }, (_, index) => user(`msg_${index}`, "x")))
   expect(pinMessage(full, user("msg_more", "x"), 1)).toEqual({
     ok: false,
     failure: { limit: "pinsPerSession", max: limits.pinsPerSession },
   })
   // Already pinned: the limit does not apply.
   expect(pinMessage(full, user("msg_0", "x"), 1).ok).toBe(true)
-  expect(pinned(user("msg_a", "x".repeat(limits.maxTextChars))).pins).toHaveLength(1)
-  expect(pinMessage(empty, user("msg_a", "x".repeat(limits.maxTextChars + 1)), 1)).toEqual({
-    ok: false,
-    failure: { limit: "maxTextChars", max: limits.maxTextChars },
-  })
-  const total = pinned(...many(4, limits.maxTotalChars / 4))
-  expect(pinMessage(total, user("msg_more", "x"), 1)).toEqual({
-    ok: false,
-    failure: { limit: "maxTotalChars", max: limits.maxTotalChars },
-  })
+  const long = "x".repeat(100_000)
+  expect(pinned(user("msg_a", long), user("msg_b", long)).pins.map((pin) => pin.text)).toEqual([long, long])
 })
 
 const said = (id: string, text: string): SessionRequestMessage => ({

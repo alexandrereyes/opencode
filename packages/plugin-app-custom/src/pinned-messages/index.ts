@@ -54,9 +54,6 @@ export function pinMessage(
   if (existing) return { ok: true, doc, pin: existing }
   const text = messageText(message)
   if (doc.pins.length >= PinnedMessages.limits.pinsPerSession) return exceeded("pinsPerSession")
-  if (text.length > PinnedMessages.limits.maxTextChars) return exceeded("maxTextChars")
-  if (doc.pins.reduce((sum, pin) => sum + pin.textChars, text.length) > PinnedMessages.limits.maxTotalChars)
-    return exceeded("maxTotalChars")
   const pin: StoredPin = {
     messageID: message.id,
     role: message.type,
