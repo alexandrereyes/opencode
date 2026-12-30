@@ -60,7 +60,7 @@ export const callPeer = Effect.fn("Sessions.callPeer")(function* (
     },
     catch: (error) =>
       new Error(
-        `${peer.name} did not answer: ${error instanceof Error ? error.message : String(error)}.${
+        `${peer.name} did not answer (${error instanceof Error ? error.message : String(error)}).${
           request.tool === "send"
             ? " The message may have been delivered: read the session there before sending it again."
             : ""
