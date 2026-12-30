@@ -346,7 +346,8 @@ function vault(input: unknown) {
  */
 export function privateEnvScript(config: Awaited<ReturnType<typeof settings>>, scope: "managed" | "sandbox") {
   const keep = ([name]: [string, string]) =>
-    scope === "managed" || (name !== "OPENCODE_SUMMARY_HUB" && name !== "OPENCODE_SUMMARY_HUB_PASSWORD")
+    scope === "managed" ||
+    !["OPENCODE_SUMMARY_HUB", "OPENCODE_SUMMARY_HUB_PASSWORD", "OPENCODE_SESSION_PEERS"].includes(name)
   const literals = Object.entries(config.privateEnvironment).filter(keep)
   const secrets = config.mycred
   const fetches = Object.entries(secrets?.variables ?? {})

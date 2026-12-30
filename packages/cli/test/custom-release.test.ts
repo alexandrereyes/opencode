@@ -1229,12 +1229,16 @@ test("manual.json mycred keeps secrets out of the server's environment: bin/priv
   expect(`${missing.stderr}${down.stderr}`).not.toContain("value of")
 })
 
-test("a sandbox's private channel omits the managed hub address and its vault password", async () => {
+test("a sandbox's private channel omits the managed hub address, its vault password and the session peers", async () => {
   const home = await fixture()
   await Bun.write(
     `${home}/manual.json`,
     JSON.stringify({
-      privateEnvironment: { OPENCODE_SUMMARY_HUB: "http://managed.invalid", OTHER: "a'b" },
+      privateEnvironment: {
+        OPENCODE_SUMMARY_HUB: "http://managed.invalid",
+        OPENCODE_SESSION_PEERS: "[]",
+        OTHER: "a'b",
+      },
       mycred: { keychain: "fixture", variables: { OPENCODE_SUMMARY_HUB_PASSWORD: "fixture/hub" } },
     }),
   )

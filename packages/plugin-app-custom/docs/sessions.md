@@ -39,6 +39,11 @@ session tool other agents use routinely (the apps' session mentions name `tools.
 catalog shows the namespace and the few listings that fit, and `search` finds the rest. Measurements:
 `docs/custom-master-session.md`.
 
+## Other servers
+
+`list`, `search`, `read`, `status`, `send` and `wait` also take `server` and then run on that server
+([session-peers.md](session-peers.md)).
+
 ## Targets and callers
 
 Controls target only nonarchived top-level sessions, excluding the caller and Mestra sessions; the only exception is a

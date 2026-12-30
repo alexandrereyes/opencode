@@ -270,7 +270,8 @@ Either way the server starts, with a `private-env: … unavailable` line in `log
 entry `private environment loaded` naming what it got. Like the rest of `manual.json`, the setting takes
 effect on the next activation that starts the service; a sandbox (`custom-sandbox.ts up`) gets its own
 `private-env` from the same settings, except `OPENCODE_SUMMARY_HUB` and `OPENCODE_SUMMARY_HUB_PASSWORD` from
-either source; it links only to an explicitly supplied `--summary-hub`.
+either source; it links only to an explicitly supplied `--summary-hub`. The routes to other servers'
+sessions (`OPENCODE_SESSION_PEERS`, plugin `docs/session-peers.md`) follow the same rule, with `--session-peers`.
 
 The plugin prefers these values and falls back to `~/.config/opencode/watch/cf-access-service-token.json`
 and `OPENCODE_APNS_KEY_PATH` while those files exist, so a server started without the vault still pairs and

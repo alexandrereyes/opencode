@@ -20,6 +20,7 @@ const args = parseArgs({
     // The link between servers (plugin `docs/unified-summary.md`), only when a test asks for it: the address of the
     // sandbox that plays the hub, to which this one sends its summary.
     "summary-hub": { type: "string" },
+    "session-peers": { type: "string" },
     // With it, a new sandbox takes the password of that other sandbox's home instead of a random one: production's
     // servers share one password, and the sender presents its own to the hub.
     "password-from": { type: "string" },
@@ -141,6 +142,8 @@ async function up() {
       // Never production's link: a sandbox must not send its sessions to production's hub, nor carry its password.
       OPENCODE_SUMMARY_HUB: args.values["summary-hub"],
       OPENCODE_SUMMARY_HUB_PASSWORD: undefined,
+      // Nor production's peers: a sandbox agent must not message production's sessions.
+      OPENCODE_SESSION_PEERS: args.values["session-peers"],
       OPENCODE_PRIVATE_ENV_COMMAND: undefined,
       OPENCODE_CUSTOM_HOME: home,
       OPENCODE_CUSTOM_COMMIT: commit,

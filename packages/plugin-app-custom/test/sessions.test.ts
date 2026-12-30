@@ -1,4 +1,7 @@
 import { expect, test } from "bun:test"
+import { mkdtemp, rm } from "node:fs/promises"
+import os from "node:os"
+import path from "node:path"
 import { Clock, DateTime, Effect, Fiber, Schema } from "effect"
 import { Agent } from "@opencode/schema/agent"
 import { Model } from "@opencode/schema/model"
@@ -27,14 +30,17 @@ import {
   UpdateInput,
   WaitInput,
   ago,
+  answerPeer,
   attention,
   modelRef,
   origin,
   registerTools,
   sessionTool,
   sessionToolNames,
+  sessionTools,
 } from "../src/sessions"
 import type { SessionsContext } from "../src/sessions"
+import { Sessions } from "../src/sessions/rpc"
 import { agentID } from "../src/master"
 
 const now = 10 * 3_600_000
@@ -179,6 +185,7 @@ function fixture(
     branchFails?: boolean
     profile?: Preferences.Profile
     progress?: SessionsContext["progress"]
+    peers?: SessionsContext["peers"]
   } = {},
 ) {
   const rows = [...(input.rows ?? [master, root, child])]
@@ -352,6 +359,8 @@ function fixture(
       },
     },
     ...(input.progress ? { progress: input.progress } : {}),
+    peers: input.peers ?? [],
+    server: () => Effect.succeed({ id: "id-linux", name: "Linux BRS" }),
   }
   registerTools(
     {
@@ -871,4 +880,98 @@ test("list and status carry a running session's Progresso; status lists every it
   })
   // Without a Progresso nothing is added.
   expect((await f.run("status", { sessionID: other.id })).output).not.toHaveProperty("progress")
+})
+
+/** The other server: its API's one route, over the tools of its own fixture. */
+async function peerServer(ctx: SessionsContext) {
+  const home = await mkdtemp(path.join(os.tmpdir(), "session-peers-"))
+  await Bun.write(path.join(home, "password"), "shared")
+  const before = { config: process.env.OPENCODE_CONFIG_DIR, home: process.env.OPENCODE_CUSTOM_HOME }
+  delete process.env.OPENCODE_CONFIG_DIR
+  process.env.OPENCODE_CUSTOM_HOME = home
+  const tools = sessionTools(ctx)
+  const server = Bun.serve({
+    port: 0,
+    hostname: "127.0.0.1",
+    routes: {
+      "/api/rpc/custom.sessions/call": async (request) => {
+        if (request.headers.get("authorization") !== `Basic ${btoa("opencode:shared")}`)
+          return new Response("", { status: 401 })
+        const body = Schema.decodeUnknownSync(Schema.Struct({ input: Sessions.Call }))(await request.json())
+        return Response.json({ output: await Effect.runPromise(answerPeer(tools, body.input)) })
+      },
+      "/old/api/rpc/custom.sessions/call": () => Response.json({ type: "rpc.unavailable" }, { status: 400 }),
+    },
+  })
+  const url = `http://127.0.0.1:${server.port}`
+  const relay = `const r = await fetch("${url}/api/rpc/custom.sessions/call", { method: "POST", headers: { authorization: "Basic " + btoa("opencode:shared") }, body: await Bun.stdin.text() }); console.log(await r.text())`
+  return {
+    peers: [
+      { id: "id-mac", name: "Mac", url },
+      { id: "id-ssh", name: "Mac por comando", command: [process.execPath, "-e", relay] },
+      { id: "id-old", name: "Antigo", url: `${url}/old` },
+      { id: "id-off", name: "Desligado", url: "http://127.0.0.1:1" },
+    ],
+    [Symbol.asyncDispose]: async () => {
+      await server.stop(true)
+      for (const [name, value] of [
+        ["OPENCODE_CONFIG_DIR", before.config],
+        ["OPENCODE_CUSTOM_HOME", before.home],
+      ] as const) {
+        if (value === undefined) delete process.env[name]
+        else process.env[name] = value
+      }
+      await rm(home, { recursive: true, force: true })
+    },
+  }
+}
+
+test.each(["Mac", "id-ssh"])("a session of another server is read and messaged there, through %p", async (server) => {
+  const mac = fixture({
+    rows: [session("ses_creds", { title: "MyCreds" })],
+    messages: { ses_creds: [{ id: "msg_1", type: "user", text: "Guarde a chave", time: { created: 1 } }] },
+  })
+  await using peer = await peerServer(mac.ctx)
+  const linux = fixture({ rows: [master, root], peers: peer.peers })
+  const build = { agent: Agent.ID.make("build"), sessionID: root.id }
+
+  expect((await linux.run("read", { server, sessionID: "ses_creds" }, build)).output).toMatchObject({
+    session: { title: "MyCreds" },
+    messages: [{ text: "Guarde a chave" }],
+  })
+  expect((await linux.run("list", { server }, build)).output).toMatchObject({ sessions: [{ id: "ses_creds" }] })
+  await linux.run("send", { server, sessionID: "ses_creds", text: "Insira no cofre", delivery: "queue" }, build)
+  expect(linux.calls.prompts).toEqual([])
+  expect(mac.calls.prompts).toEqual([
+    {
+      sessionID: Session.ID.make("ses_creds"),
+      text: "Insira no cofre",
+      delivery: "queue",
+      metadata: {
+        "custom.sender": { sessionID: root.id, agent: "build", server: { id: "id-linux", name: "Linux BRS" } },
+      },
+    },
+  ])
+})
+
+test("a call to another server that cannot run there says why, and this server's own name runs here", async () => {
+  const mac = fixture({ rows: [session("ses_old", { time: { created: 1, updated: 2, archived: 3 } })] })
+  await using peer = await peerServer(mac.ctx)
+  const linux = fixture({ rows: [master, root], peers: peer.peers })
+  const send = (server: string, sessionID: string) => linux.run("send", { server, sessionID, text: "Oi" })
+
+  await expect(send("windows", "ses_old")).rejects.toThrow(
+    "Unknown server windows. This one is Linux BRS. It reaches: Mac, Mac por comando, Antigo, Desligado.",
+  )
+  await expect(send("mac", "ses_old")).rejects.toThrow("Mac: Session ses_old cannot be controlled: it is archived")
+  await expect(send("Antigo", "ses_old")).rejects.toThrow("needs an update")
+  await expect(send("Desligado", "ses_old")).rejects.toThrow("may have been delivered")
+  await send("linux brs", root.id)
+  expect(linux.calls.prompts).toHaveLength(1)
+  // Only the tools that take a server answer another one: the rest stay on their own server.
+  expect(
+    await Effect.runPromise(
+      answerPeer(sessionTools(mac.ctx), { tool: "archive", input: { sessionIDs: ["ses_old"] }, origin: {} }),
+    ),
+  ).toMatchObject({ ok: false })
 })
