@@ -41,7 +41,8 @@ On the Mac it goes in the server's private environment, so agent shells do not i
 [{ "id": "6b8ac1a5-6815-4c80-9be1-771f643962b2", "name": "Linux BRS", "url": "http://opencode-svc" }]
 ```
 
-On the Linux server, in its environment (in a compose file, each `$` is written `$$`):
+On the Linux server, in its environment. The command avoids `$`: Swarm interpolates a rendered compose file again on
+deploy and refuses it.
 
 ```json
 [
@@ -52,7 +53,7 @@ On the Linux server, in its environment (in a compose file, each `$` is written 
       "mac",
       "sh",
       "-c",
-      "exec ~/.opencode/bin/opencode api post /api/rpc/custom.sessions/call --data \"$(cat)\""
+      "exec ~/.opencode/bin/opencode api post /api/rpc/custom.sessions/call --data \"`cat`\""
     ]
   }
 ]
