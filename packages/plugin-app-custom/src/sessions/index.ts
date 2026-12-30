@@ -13,9 +13,11 @@ import { Tool } from "@opencode/schema/tool"
 import { Clock, Effect, Option, Schema } from "effect"
 import { archive } from "../archive/index.js"
 import { Chats } from "../chats/rpc.js"
+import type { Context } from "../context.js"
 import { sharedHub } from "../live-activity/index.js"
 import type { SessionProgress } from "../live-activity/tracker.js"
 import { Master } from "../master/rpc.js"
+import { identity } from "../instance/index.js"
 import { Preferences } from "../preferences/rpc.js"
 import {
   type Inventory,
@@ -33,7 +35,9 @@ import {
   terms,
   waitForFamily,
 } from "./inventory.js"
-import { addRead, sessionMessageText } from "./read.js"
+import { type Identity, type Peer, callPeer, findPeer, peerSettings, peersVariable } from "./peers.js"
+import { ReadInput, ReadOutput, readDescription, readSession, server, sessionMessageText } from "./read.js"
+import { Sessions } from "./rpc.js"
 
 export { attention, summary } from "./inventory.js"
 export { ReadInput, ReadOutput, sessionMessageText } from "./read.js"
@@ -47,6 +51,7 @@ const Directory = AbsolutePath.check(Schema.isPattern(/^(?:\/|[A-Za-z]:[\\/]|\\\
 const SessionIDs = Schema.Array(Session.ID).check(Schema.isMinLength(1), Schema.isMaxLength(50))
 const Hours = Schema.Number.check(Schema.isGreaterThan(0))
 export const Target = Schema.Struct({ sessionID: Session.ID })
+export const StatusInput = Schema.Struct({ ...Target.fields, server })
 export const ListInput = Schema.Struct({
   state: Schema.optionalKey(Schema.Literals(["running", "needs-you", "idle"])),
   unread: Schema.optionalKey(Schema.Boolean),
@@ -61,6 +66,7 @@ export const ListInput = Schema.Struct({
   sinceHours: Schema.optionalKey(Hours).annotate({ description: "Only sessions active in the last N hours." }),
   archived: Schema.optionalKey(Schema.Boolean).annotate({ description: "List archived sessions instead." }),
   limit: Schema.optionalKey(Limit),
+  server,
 })
 export const ProjectsInput = Schema.Struct({
   query: Schema.optionalKey(Schema.String.check(Schema.isMinLength(1))),
@@ -74,11 +80,13 @@ export const SearchInput = Schema.Struct({
   sinceHours: Schema.optionalKey(Hours),
   archived: Schema.optionalKey(Schema.Boolean).annotate({ description: "Also search archived sessions." }),
   limit: Schema.optionalKey(PositiveInt.check(Schema.isLessThanOrEqualTo(20))),
+  server,
 })
 export const SendInput = Schema.Struct({
   sessionID: Session.ID,
   text: Text,
   delivery: Schema.optionalKey(Schema.Literals(["steer", "queue"])),
+  server,
 })
 export const CreateInput = Schema.Struct({
   directory: Schema.optionalKey(Directory).annotate({
@@ -137,6 +145,7 @@ export const AnswerInput = Schema.Union([
 export const WaitInput = Schema.Struct({
   sessionID: Session.ID,
   timeoutSeconds: Schema.optionalKey(PositiveInt.check(Schema.isLessThanOrEqualTo(120))),
+  server,
 })
 const Listed = Schema.Struct({ ...Summary.fields, lastActivityAgo: Schema.String })
 const Costed = Schema.Struct({
@@ -214,53 +223,58 @@ const Changed = Schema.Struct({ sessionID: Session.ID, title: Schema.String })
 const Skipped = Schema.Struct({ sessionID: Session.ID, title: Schema.String, reason: Schema.String })
 
 /** Session control tools for every agent: `tools.sessions.<name>` in Code Mode. */
-export const registerSessions = Effect.fn("Sessions.register")(function* (ctx: Omit<Plugin.Context, "storage">) {
+export const registerSessions = Effect.fn("Sessions.register")(function* (ctx: Context) {
   const preferences = ctx.rpc(Preferences.Definition)
   const chats = ctx.rpc(Chats.Definition)
-  yield* ctx.tool.transform((editor) =>
-    registerTools(editor, {
-      session: ctx.session,
-      job: ctx.job,
-      request: ctx.request,
-      message: ctx.message,
-      permission: ctx.permission,
-      vcs: ctx.vcs,
-      worktree: ctx.worktree,
-      model: ctx.model,
-      agent: ctx.agent,
-      preferences: {
-        get: () => preferences.get({}),
-        mutate: (intent) => preferences.mutate(intent).pipe(Effect.asVoid),
-      },
-      git: {
-        createBranch: (directory, branch) =>
-          Effect.tryPromise({
-            try: async () => {
-              const child = Bun.spawn(["git", "switch", "-c", branch], {
-                cwd: directory,
-                stdin: "ignore",
-                stdout: "ignore",
-                stderr: "pipe",
-              })
-              const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
-              if (code !== 0) throw new Error(stderr.trim() || `git switch -c ${branch} failed`)
-            },
-            catch: (error) => (error instanceof Error ? error : new Error(String(error))),
-          }),
-      },
-      chats: {
-        root: () =>
-          chats.info({}).pipe(
-            Effect.map((info) => info.root),
-            Effect.orElseSucceed(() => undefined),
-          ),
-        allocate: () => chats.allocate({}),
-        claim: (input) => chats.claim(input).pipe(Effect.asVoid),
-        confirm: (input) => chats.confirm(input).pipe(Effect.asVoid),
-      },
-      progress: (sessionID, now) => sharedHub().progress(sessionID, now),
-    }),
-  )
+  const peers = peerSettings()
+  if (!peers) yield* Effect.logWarning(`${peersVariable} is not valid; no other server is reachable`)
+  const context: SessionsContext = {
+    session: ctx.session,
+    job: ctx.job,
+    request: ctx.request,
+    message: ctx.message,
+    permission: ctx.permission,
+    vcs: ctx.vcs,
+    worktree: ctx.worktree,
+    model: ctx.model,
+    agent: ctx.agent,
+    preferences: {
+      get: () => preferences.get({}),
+      mutate: (intent) => preferences.mutate(intent).pipe(Effect.asVoid),
+    },
+    git: {
+      createBranch: (directory, branch) =>
+        Effect.tryPromise({
+          try: async () => {
+            const child = Bun.spawn(["git", "switch", "-c", branch], {
+              cwd: directory,
+              stdin: "ignore",
+              stdout: "ignore",
+              stderr: "pipe",
+            })
+            const [code, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()])
+            if (code !== 0) throw new Error(stderr.trim() || `git switch -c ${branch} failed`)
+          },
+          catch: (error) => (error instanceof Error ? error : new Error(String(error))),
+        }),
+    },
+    chats: {
+      root: () =>
+        chats.info({}).pipe(
+          Effect.map((info) => info.root),
+          Effect.orElseSucceed(() => undefined),
+        ),
+      allocate: () => chats.allocate({}),
+      claim: (input) => chats.claim(input).pipe(Effect.asVoid),
+      confirm: (input) => chats.confirm(input).pipe(Effect.asVoid),
+    },
+    progress: (sessionID, now) => sharedHub().progress(sessionID, now),
+    peers: peers ?? [],
+    server: () => identity(ctx.storage).pipe(Effect.map((self) => ({ id: self.instanceID, name: self.name }))),
+  }
+  yield* ctx.tool.transform((editor) => registerTools(editor, context))
+  const tools = sessionTools(context)
+  yield* ctx.rpc.register(Sessions.Definition, { call: (request) => answerPeer(tools, request) }).pipe(Effect.orDie)
 })
 
 export function available(models: readonly Model.Info[], ref: Model.Ref) {
@@ -361,6 +375,27 @@ export type SessionsContext = {
   }
   /** A session's Progresso while it shows; absent in tests without the Live Activity hub. */
   progress?: (sessionID: string, now: number) => SessionProgress | undefined
+  /** The other servers this one reaches, and who this one is. */
+  peers: readonly Peer[]
+  server: () => Effect.Effect<Identity>
+}
+
+const defaultWaitSeconds = 30
+/** What routing needs of a call; the tool's own schema validates the rest where it runs. */
+const Forwarded = Schema.StructWithRest(
+  Schema.Struct({ server: Schema.optionalKey(Schema.String), timeoutSeconds: Schema.optionalKey(Schema.Number) }),
+  [Schema.Record(Schema.String, Schema.Json)],
+)
+
+type SessionTool = {
+  readonly name: string
+  readonly description: string
+  readonly input: ReturnType<typeof standard>
+  readonly output: ReturnType<typeof standard>
+  /** Runs here, or on the server the input names. */
+  readonly execute: (input: unknown, caller: Caller) => Effect.Effect<unknown, unknown>
+  /** Runs here for an agent of another server; absent in the tools that take no server. */
+  readonly answer?: (input: unknown, caller: Caller) => Effect.Effect<unknown, unknown>
 }
 
 export function registerTools(editor: ToolEditor, ctx: SessionsContext) {
@@ -368,8 +403,42 @@ export function registerTools(editor: ToolEditor, ctx: SessionsContext) {
     name: "sessions",
     description: "Alexandre's sessions: list, read, search, create, message, answer requests, mark read, archive.",
   })
-  addRead(editor, ctx)
-  const snapshot = (self: Session.ID) =>
+  for (const tool of sessionTools(ctx))
+    editor.add({
+      name: tool.name,
+      description: tool.description,
+      // Keep validation and JSON Schema conversion in the bundled plugin's runtime.
+      // Expose only Standard Schema so the host never interprets a foreign Effect AST.
+      input: tool.input,
+      output: tool.output,
+      // The one session tool other agents use routinely (the apps' session mentions name it): always listed.
+      options: { namespace: "sessions", codemode: true, ...(tool.name === "read" ? { pinned: true } : {}) },
+      execute: (value, context) =>
+        Effect.gen(function* () {
+          const output = yield* tool.execute(value, yield* caller(ctx, context))
+          return { output, content: JSON.stringify(output) }
+        }).pipe(
+          Effect.mapError((error) =>
+            error instanceof Tool.Error ? error : new Tool.Error({ message: message(error), error }),
+          ),
+        ),
+    })
+}
+
+/** A tool another server's agent called; what it refuses goes back as the answer. */
+export function answerPeer(tools: readonly SessionTool[], request: Sessions.Call) {
+  const tool = tools.find((item) => item.name === request.tool)
+  if (!tool?.answer) return Effect.succeed({ ok: false as const, message: `No session tool ${request.tool} here` })
+  return tool.answer(request.input, { origin: request.origin }).pipe(
+    Effect.flatMap(Schema.decodeUnknownEffect(Schema.Json)),
+    Effect.map((output) => ({ ok: true as const, output })),
+    Effect.catch((error) => Effect.succeed({ ok: false as const, message: message(error) })),
+  )
+}
+
+export function sessionTools(ctx: SessionsContext) {
+  const tools: SessionTool[] = []
+  const snapshot = (self: Session.ID | undefined) =>
     inventory({
       session: ctx.session,
       job: ctx.job,
@@ -389,26 +458,43 @@ export function registerTools(editor: ToolEditor, ctx: SessionsContext) {
     output: Schema.Codec<B, unknown>,
     run: (input: A, caller: Caller) => Effect.Effect<B, unknown>,
   ) => {
-    editor.add({
-      name,
-      description,
-      input: standard(input),
-      output: standard(output),
-      options: { namespace: "sessions", codemode: true },
-      execute: (value, context) =>
+    const execute = (value: unknown, caller: Caller): Effect.Effect<unknown, unknown> =>
+      Schema.decodeUnknownEffect(input)(value).pipe(Effect.flatMap((decoded) => run(decoded, caller)))
+    tools.push({ name, description, input: standard(input), output: standard(output), execute })
+    return execute
+  }
+  /** A tool that also runs on another server. What is asked there runs there, never one server further. */
+  const addShared = <A extends { readonly server?: string }, B>(
+    name: string,
+    description: string,
+    input: Schema.Codec<A, unknown>,
+    output: Schema.Codec<B, unknown>,
+    run: (input: A, caller: Caller) => Effect.Effect<B, unknown>,
+  ) => {
+    const answer = add(name, description, input, output, run)
+    const tool = tools.pop()!
+    tools.push({
+      ...tool,
+      answer,
+      execute: (value, caller) =>
         Effect.gen(function* () {
-          const output = yield* run(value, yield* caller(ctx, context))
-          return { output, content: JSON.stringify(output) }
-        }).pipe(
-          Effect.mapError((error) =>
-            error instanceof Tool.Error
-              ? error
-              : new Tool.Error({ message: error instanceof Error ? error.message : String(error), error }),
-          ),
-        ),
+          const request = yield* Schema.decodeUnknownEffect(Forwarded)(value)
+          if (request.server === undefined) return yield* answer(value, caller)
+          const self = yield* ctx.server()
+          const peer = yield* findPeer(ctx.peers, self, request.server)
+          if (!peer) return yield* answer(value, caller)
+          const { server: _, ...rest } = request
+          const origin = Object.fromEntries(
+            Object.entries(caller.origin).map(([key, sender]) => [key, { ...sender, server: self }]),
+          )
+          const waiting = name === "wait" ? (request.timeoutSeconds ?? defaultWaitSeconds) * 1000 : 0
+          const result = yield* callPeer(peer, { tool: name, input: rest, origin }, waiting + 30_000)
+          return yield* Schema.decodeUnknownEffect(output)(result)
+        }),
     })
   }
-  add(
+  addShared("read", readDescription, ReadInput, ReadOutput, (input) => readSession(ctx, input))
+  addShared(
     "list",
     "List Alexandre's top-level sessions (never this one) with state, unread, failed and pending requests. Running includes subagents and background shells the family still waits on (backgroundRunning). Newest activity first; counts cover every match (default 20 rows, max 50).",
     ListInput,
@@ -521,14 +607,14 @@ export function registerTools(editor: ToolEditor, ctx: SessionsContext) {
         return { projects: page.data, truncated: page.truncated }
       }),
   )
-  add(
+  addShared(
     "status",
     "Read one top-level session in detail: state, unread/failed, last reply, last run error, running subagents, background shells the family still waits on (owner and command), active tool, branch, cost and tokens.",
-    Target,
+    StatusInput,
     Status,
     (input, caller) => status(ctx, snapshot, input.sessionID, caller.self),
   )
-  add(
+  addShared(
     "search",
     "Search sessions by words in their title, project or conversation text (user and assistant messages). Scans the most recent sessions first; returns matching sessions with short snippets.",
     SearchInput,
@@ -600,7 +686,7 @@ export function registerTools(editor: ToolEditor, ctx: SessionsContext) {
         return { results: page.data, scanned: candidates.length, truncated: page.truncated }
       }),
   )
-  add(
+  addShared(
     "send",
     "Send a user message to another top-level session, tagged with the sending session. steer (default) is admitted as soon as possible; queue waits for the current run. Returns admission, not completion.",
     SendInput,
@@ -612,7 +698,8 @@ export function registerTools(editor: ToolEditor, ctx: SessionsContext) {
     (input, caller) =>
       Effect.gen(function* () {
         yield* requireTarget(ctx, input.sessionID, caller.self)
-        const sent = yield* ctx.session.prompt({ ...input, metadata: caller.origin })
+        const { server: _, ...prompt } = input
+        const sent = yield* ctx.session.prompt({ ...prompt, metadata: caller.origin })
         return { sessionID: input.sessionID, messageID: sent.id, delivery: input.delivery ?? "steer" }
       }),
   )
@@ -933,7 +1020,7 @@ export function registerTools(editor: ToolEditor, ctx: SessionsContext) {
         return { answered: true }
       }),
   )
-  add(
+  addShared(
     "wait",
     "Wait until another top-level session and its descendants stop executing and no background shell the family waits on remains, or the timeout ends (default 30s, max 120s). Returns status with the last reply; a timeout does not interrupt the family.",
     WaitInput,
@@ -942,7 +1029,7 @@ export function registerTools(editor: ToolEditor, ctx: SessionsContext) {
       Effect.gen(function* () {
         yield* requireTarget(ctx, input.sessionID, caller.self)
         const waited = yield* waitForFamily(ctx, input.sessionID).pipe(
-          Effect.timeoutOption((input.timeoutSeconds ?? 30) * 1000),
+          Effect.timeoutOption((input.timeoutSeconds ?? defaultWaitSeconds) * 1000),
         )
         return {
           timedOut: Option.isNone(waited),
@@ -950,10 +1037,14 @@ export function registerTools(editor: ToolEditor, ctx: SessionsContext) {
         }
       }),
   )
+  return tools
 }
 
-/** Who runs a tool: `self` is its top-level session, which it never controls; `origin` tags the messages it sends. */
-export type Caller = { readonly self: Session.ID; readonly origin: Record<string, unknown> }
+/**
+ * Who runs a tool: `self` is its top-level session, which it never controls, absent when the caller lives on another
+ * server; `origin` tags the messages it sends.
+ */
+export type Caller = { readonly self?: Session.ID; readonly origin: Sessions.Call["origin"] }
 
 /**
  * Any agent may use these tools. A subagent acts for its top-level session, so that whole family counts as the
@@ -970,10 +1061,14 @@ const caller = Effect.fn("Sessions.caller")(function* (
   }
 })
 
-export function origin(context: Pick<Tool.Context, "agent" | "sessionID">) {
+export function origin(context: Pick<Tool.Context, "agent" | "sessionID">): Sessions.Call["origin"] {
   return context.agent === agentID
     ? { "custom.master": { sessionID: context.sessionID } }
     : { "custom.sender": { sessionID: context.sessionID, agent: context.agent } }
+}
+
+function message(error: unknown) {
+  return error instanceof Error ? error.message : String(error)
 }
 
 function bounded<A>(items: readonly A[], limit: number) {
@@ -1035,7 +1130,7 @@ function compactField(field: Form.Field) {
   }
 }
 
-function requireTarget(ctx: Pick<SessionsContext, "session">, sessionID: Session.ID, self: Session.ID) {
+function requireTarget(ctx: Pick<SessionsContext, "session">, sessionID: Session.ID, self?: Session.ID) {
   return ctx.session.get({ sessionID }).pipe(
     Effect.flatMap((session) => {
       const reason =
@@ -1059,7 +1154,7 @@ function requireTarget(ctx: Pick<SessionsContext, "session">, sessionID: Session
 const requireOwner = Effect.fn("Sessions.requireOwner")(function* (
   ctx: Pick<SessionsContext, "session">,
   sessionID: Session.ID,
-  self: Session.ID,
+  self: Session.ID | undefined,
 ) {
   return yield* requireTarget(ctx, (yield* topLevel(ctx, sessionID)).id, self)
 })
@@ -1122,9 +1217,9 @@ const validateChoice = Effect.fn("Sessions.validateChoice")(function* (
 
 const status = Effect.fn("Sessions.status")(function* (
   ctx: SessionsContext,
-  snapshot: (self: Session.ID) => Effect.Effect<Inventory, unknown>,
+  snapshot: (self: Session.ID | undefined) => Effect.Effect<Inventory, unknown>,
   sessionID: Session.ID,
-  self: Session.ID,
+  self: Session.ID | undefined,
 ) {
   const session = yield* requireTarget(ctx, sessionID, self)
   const value = yield* snapshot(self)

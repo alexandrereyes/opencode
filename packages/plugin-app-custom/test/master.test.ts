@@ -28,6 +28,7 @@ import {
   RequestsInput,
   SearchInput,
   SendInput,
+  StatusInput,
   Target,
   UpdateInput,
   WaitInput,
@@ -177,7 +178,7 @@ test("the Mestra instructions name every session tool by its exact path with all
   const inputs: Record<string, readonly string[]> = {
     list: Object.keys(ListInput.fields),
     projects: Object.keys(ProjectsInput.fields),
-    status: Object.keys(Target.fields),
+    status: Object.keys(StatusInput.fields),
     search: Object.keys(SearchInput.fields),
     send: Object.keys(SendInput.fields),
     create: Object.keys(CreateInput.fields),
