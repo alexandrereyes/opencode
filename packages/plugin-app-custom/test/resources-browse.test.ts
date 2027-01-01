@@ -410,6 +410,40 @@ test("a login is typed only in the tab, site and fields Alexandre saw, and its s
   expect(JSON.stringify(viewer.states)).not.toContain("Senha-Falsa")
 })
 
+test("a page read before a newer one never brings its login or focus back, however late it answers", async () => {
+  const fake = await relay()
+  Object.assign(browseSettings, { watchingMs: 5, controlledMs: 5, activeMs: 5, stateMs: 20 })
+  fake.state.tabs = [{ tab: 10, url: "https://site.example/entrar", title: "Entrar" }]
+  const step = (field: string) => ({
+    url: `https://site.example/${field}`,
+    title: field,
+    canGoBack: false,
+    canGoForward: false,
+    focus: { editable: true, field },
+    login: { fields: [field], paths: { [field]: "#f" }, boxes: false },
+  })
+  fake.state.page = step("username")
+  const adapter = makeBrowseAdapter()
+  const entry = browseEntry({ browse: A, targetID: "10" }, [10])
+  const viewer = watch(adapter, entry)
+  stops.push(() => viewer.stop())
+  const asked = () => viewer.states.at(-1)?.login?.fields[0]
+  await viewer.until(() => asked() === "username")
+
+  const old = fake.late("eval")
+  await old.taken
+  fake.state.page = step("password")
+  await adapter.input(entry, { type: "key", key: "Enter" })
+  await viewer.until(() => asked() === "password")
+  const since = viewer.states.length
+  old.deliver()
+  await viewer.until(() => viewer.states.at(-1)?.url === "https://site.example/password")
+  expect(viewer.states.slice(since).map((state) => [state.login?.fields, state.focus.field])).not.toContainEqual([
+    ["username"],
+    "username",
+  ])
+})
+
 test("a login inside another site's iframe is read and typed there, and named by its own origin", async () => {
   Object.assign(browseSettings, { controlledMs: 10, watchingMs: 10, stateMs: 0 })
   const fake = await relay()

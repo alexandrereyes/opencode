@@ -135,7 +135,6 @@ const isCompanion = (socket: ServerWebSocket<SocketData>): socket is ServerWebSo
   "companion" in socket.data
 const isViewer = (socket: ServerWebSocket<SocketData>): socket is ServerWebSocket<ViewerData> => "id" in socket.data
 
-
 type Frame = {
   readonly encoded: Uint8Array
   readonly payload: Uint8Array
@@ -1139,7 +1138,8 @@ export function createBroker(options: BrokerOptions) {
       apply: async (event) => {
         const entry = entries.get(id)
         if (!entry) return
-        const applied = event.type === "login" ? await typeLogin(entry, event) : await adapterOf(entry).input(entry, event)
+        const applied =
+          event.type === "login" ? await typeLogin(entry, event) : await adapterOf(entry).input(entry, event)
         // A browser's frames carry this server's clock; a device's its own, which the rig tells.
         const at = applied ?? (entry.rig ? undefined : now())
         const live = lives.get(id)

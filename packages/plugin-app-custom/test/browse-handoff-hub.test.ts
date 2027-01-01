@@ -27,7 +27,10 @@ function fakeChrome() {
     gone: new Set<string>(),
     /** What `released` waits for (the secrets left in the page). */
     clearing: Promise.resolve(),
+    /** What a login waits for while it is typed. */
+    typing: Promise.resolve(),
   }
+  const order: string[] = []
   const adapter: Adapter = {
     // A browse session the relay no longer lists is `gone`.
     probe: async (entries) =>
@@ -48,10 +51,15 @@ function fakeChrome() {
       inputs.push(event)
     },
     login: async (_entry, event) => {
+      await state.typing
       inputs.push(event)
+      order.push("typed")
       return "filled"
     },
-    released: () => state.clearing,
+    released: () => {
+      order.push("cleared")
+      return state.clearing
+    },
     identify: async (meta) => {
       if (meta.kind !== "chrome" || !meta.browse) return meta
       if (!state.tab) throw new Error("A sessão do browse não tem aba aberta.")
@@ -60,7 +68,7 @@ function fakeChrome() {
     forget: async (entry) => void forgotten.push(entry.id),
     update: async (entry) => void updated.push(entry),
   }
-  return { adapter, inputs, forgotten, updated, state }
+  return { adapter, inputs, forgotten, updated, order, state }
 }
 
 const closers: (() => unknown)[] = []
@@ -301,7 +309,7 @@ test("a login's result goes to the viewer in control alone; one that is not a li
 })
 
 test("agents stay out of a tab given back, or whose handoff ended, until the secrets typed there are gone", async () => {
-  const { broker, fake, events } = await serve()
+  const { broker, fake, events, url } = await serve()
   const resource = await broker.upsert(register)
   const hold = () => {
     const held = Promise.withResolvers<void>()
@@ -322,6 +330,24 @@ test("agents stay out of a tab given back, or whose handoff ended, until the sec
   await release
   expect(locked()).toEqual([])
   expect(events.map((event) => event.type)).toEqual(["released", "changed"])
+
+  // Given back while a login is still being typed: what it leaves in the page is cleared too, so that comes first.
+  const typed = Promise.withResolvers<void>()
+  fake.state.typing = typed.promise
+  await broker.control(resource.id, "take")
+  const viewer = socket(url(resource.id, "control"))
+  await viewer.opened
+  const login = { type: "login", id: "2", target: "1", origin: "http://127.0.0.1:5191", password: "falsa" }
+  viewer.ws.send(JSON.stringify({ type: "input", events: [login] }))
+  viewer.ws.send(JSON.stringify({ type: "ping", t: 1 }))
+  await viewer.next((message) => message.type === "pong")
+  fake.order.length = 0
+  const late = broker.control(resource.id, "release")
+  await Bun.sleep(20)
+  expect([locked(), fake.order]).toEqual([[resource.id], []])
+  typed.resolve()
+  await late
+  expect([locked(), fake.order]).toEqual([[], ["typed", "cleared"]])
 
   const ended = hold()
   await broker.control(resource.id, "take")

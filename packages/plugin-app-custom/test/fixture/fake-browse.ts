@@ -57,6 +57,7 @@ export async function fakeRelay() {
     hold: new Set<string>(),
   }
   const waiters = new Set<() => void>()
+  const late: { readonly name: string; readonly taken: () => void; readonly until: Promise<void> }[] = []
   const text = (value: unknown) => ({ content: [{ type: "text", text: JSON.stringify(value) }] })
   const failure = (message: string) => ({ content: [{ type: "text", text: message }], isError: true })
 
@@ -133,7 +134,14 @@ export async function fakeRelay() {
           }
           waiters.add(wake)
         })
-      return Response.json(answer(name, args))
+      const answered = answer(name, args)
+      const slow = late.findIndex((item) => item.name === name)
+      if (slow >= 0) {
+        const [item] = late.splice(slow, 1)
+        item!.taken()
+        await item!.until
+      }
+      return Response.json(answered)
     },
   })
   return {
@@ -150,6 +158,13 @@ export async function fakeRelay() {
     release: () => {
       state.hold.clear()
       waiters.forEach((wake) => wake())
+    },
+    /** The next call of `name` is answered with what there is when it comes, but only once `deliver()` lets it. */
+    late: (name: string) => {
+      const taken = Promise.withResolvers<void>()
+      const until = Promise.withResolvers<void>()
+      late.push({ name, taken: taken.resolve, until: until.promise })
+      return { taken: taken.promise, deliver: until.resolve }
     },
     /** The calls of `name` so far. */
     named: (name: string) => calls.filter((call) => call.name === name),

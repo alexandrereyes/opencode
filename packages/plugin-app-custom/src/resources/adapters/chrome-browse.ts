@@ -163,6 +163,12 @@ interface View {
   passkey?: PasskeyRequest
   /** The iframe (its selector) that has the focus, if one does. */
   frame?: string
+  /**
+   * The page is read by the stream and after inputs, at the same time: how many readings began, and the newest one
+   * whose answer counts. An older one that comes late is of a page or a focus already gone.
+   */
+  reads: number
+  read: number
   /** The documents a secret went to (an iframe's selector, or the tab's page), by tab, to empty once control ends. */
   secrets: Map<number, Set<string | undefined>>
   /** The last click or Enter, which may have sent a login. */
@@ -250,6 +256,8 @@ export function makeBrowseAdapter(companion?: Companion) {
       controlled: false,
       focus: { editable: false },
       editTaps: 0,
+      reads: 0,
+      read: 0,
       secrets: new Map(),
       sentAt: 0,
       tabs: [],
@@ -305,14 +313,22 @@ export function makeBrowseAdapter(companion?: Companion) {
     return { data, width: shot.width, height: shot.height, scale: shot.scale ?? 1 }
   }
 
-  /** Keeps the page's focused field and login, each of the document that has it. */
-  const settle = async (view: View, tab: number, page: PageFields) => {
+  /** Keeps the page's focused field and login, each of the document that has it, unless a newer reading already did. */
+  const settle = async (view: View, tab: number, page: PageFields, read: number) => {
     const found = await follow(tab, page)
-    if (view.tab !== tab) return
+    if (view.tab !== tab || read < view.read) return false
+    view.read = read
     const focus = decodeFocus(found.focus)
     view.focus = focus.editable && found.origin !== page.origin ? { ...focus, origin: found.origin } : focus
     view.login = found.login
     view.frame = found.frame
+    return true
+  }
+
+  /** Whatever was being read is of what the view showed before. */
+  const outdate = (view: View) => {
+    view.read = ++view.reads
+    view.stale = true
   }
 
   /** The view shows another tab: nothing of the previous one's page stays. */
@@ -322,7 +338,7 @@ export function makeBrowseAdapter(companion?: Companion) {
     view.focus = { editable: false }
     view.login = undefined
     view.frame = undefined
-    view.stale = true
+    outdate(view)
   }
 
   const state = (view: View): ChromeState => {
@@ -354,6 +370,7 @@ export function makeBrowseAdapter(companion?: Companion) {
 
   /** Reads the tab list and the page's state; a failure leaves the previous ones. */
   const refresh = async (view: View, tab: number, signal: AbortSignal) => {
+    const read = ++view.reads
     const [tabs, page] = await Promise.all([
       list(signal).catch(() => undefined),
       evaluate(tab, stateScript)
@@ -362,20 +379,21 @@ export function makeBrowseAdapter(companion?: Companion) {
     ])
     if (tabs) view.tabs = mine(view, tabs)
     if (!page || view.tab !== tab) return
+    if (!(await settle(view, tab, page, read))) return void (view.stale = true)
     view.page = { url: page.url, title: page.title, canGoBack: page.canGoBack, canGoForward: page.canGoForward }
-    await settle(view, tab, page)
   }
 
   const probeFocus = async (view: View, tapped: boolean) => {
     const tab = view.tab
     if (tab === undefined) return
+    const read = ++view.reads
     const page = await evaluate(tab, pageScript()).then(
       (output) => jsonOf(output, PageFields),
       () => undefined,
     )
     if (!page) return
     const before = JSON.stringify([view.focus, view.login])
-    await settle(view, tab, page)
+    await settle(view, tab, page, read)
     const edited = tapped && view.focus.editable
     if (!edited && before === JSON.stringify([view.focus, view.login])) return
     if (edited) view.editTaps++
@@ -476,7 +494,7 @@ export function makeBrowseAdapter(companion?: Companion) {
         ? { url: normalizeURL(event.url ?? ""), waitUntil: "commit" }
         : { action: event.action, waitUntil: "commit" },
     )
-    view.stale = true
+    outdate(view)
   }
 
   /** Between the starts of two captures now. */
