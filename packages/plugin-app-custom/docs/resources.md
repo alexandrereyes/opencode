@@ -103,7 +103,8 @@ A resource exists for every item of `alocacoes` in the rig's `status.json` that 
 phone (`celular`) and is on a machine the rig reaches (`ok`). Read fields: `id`, `maquina`, `nome`, `plataforma`
 (`ios`, `android`), `estado` (`ligando`, `ocupado`, `desligando`; any other is ready), `modo` (`manual` for `rig get`,
 `test` for `rig run`), `sessao`, `instancia`, `serial`, `console`, `udid`, `celular`; and `aqui.nome` of the status, the
-machine that copy of it is on. An item that cannot be read is skipped alone. A status older than 15 s lists nothing: the rig stopped, and nobody knows what still runs.
+machine that copy of it is on. An item that cannot be read is skipped alone. A status older than 15 s lists nothing: the
+rig stopped, and nobody knows what still runs.
 
 When an allocation goes, its viewers get `end { reason: "ended" }`, Alexandre's control ends without a notice (no screen
 is left to look at again) and its `rig view` is killed.
@@ -112,7 +113,7 @@ is left to look at again) and its `rig view` is killed.
 
 `rig view <allocation id>` gives one device's screen and input over stdin and stdout, whatever machine runs it. The
 server starts it when someone first looks or touches, keeps one per device for every viewer, and lets it go 90 s after
-the last use: an iOS stream takes about 2 s to start again. It must not run as Bun itself, so `BUN_BE_BUN` is removed.
+the last use: an iOS stream takes seconds to start again. It must not run as Bun itself, so `BUN_BE_BUN` is removed.
 
 Both directions carry messages of `[u8 kind][u32 big-endian length][payload]`. Kind `0x02`, only from the rig, is one
 frame exactly as viewers receive it (below, "Binary messages"). Kind `0x01` is JSON:
@@ -160,6 +161,23 @@ The app goes back to the hub's path, control included, when the direct one fails
 30 s. Nothing new is exposed: the same ports, proxy, tickets and password, between servers that already talk. A rig that
 does not say `aqui` yet, or an older server, leaves only the hub's path.
 
+### What needs a newer rig
+
+The server and the apps work with the rig from before these messages, which ignores the ones it does not know. What only
+starts once the rig of its `faster-streaming` changes is installed, on its server and on the devices' machines:
+
+| With the rig from before                                                   | With the newer one                              |
+| -------------------------------------------------------------------------- | ----------------------------------------------- |
+| Simulators come in pictures, whatever `format` asks; `keyframe` is ignored | H.264 when every viewer can show it             |
+| Only the hub's path: no `aqui`, so `direct` answers `not_found`            | The direct path                                 |
+| An iOS stream takes 4 to 5 s to start with nothing running                 | About 2 s                                       |
+| `input_ack` has no `at`: `echo` goes by the order of the frames            | `echo` goes by the time the input was applied   |
+| A `serve-sim` may be left behind when a stream is killed                   | It always ends with its stream                  |
+
+Inputs sent without waiting for each answer, and the browser's faster captures, work with both: the older rig also applies
+inputs in the order they come. Measured with it on 2027-01-01, delays as below: a drag on a simulator gets 57 to 60 points
+per second, in order and in time, instead of 16; a touch shows as before; the first picture takes as long as before.
+
 ## Stream protocol
 
 Text messages server → client: `features { ack, auth, profiles, echo }` (first),
@@ -169,7 +187,8 @@ Text messages server → client: `features { ack, auth, profiles, echo }` (first
 ([Measuring](#measuring)), `notice { message }` (an adapter's
 diagnosis, shown discreetly), `pong { t, hub }`, `error { message }`, `end { reason }`. `error` messages include
 `not_in_control`, `unsupported`, `input_failed` (an input could not be applied; the event is never echoed),
-`input_overflow` and `invalid_ticket`; `login { id, result: filled|changed|failed }` answers a `login` input; a failing stream ends with `error` carrying the adapter's message.
+`input_overflow` and `invalid_ticket`; `login { id, result: filled|changed|failed }` answers a `login` input, to the viewer
+in control alone; a failing stream ends with `error` carrying the adapter's message.
 
 `meta.rotation` is reserved for the clockwise turn the viewer must still apply to show frames upright (the iOS
 Simulator streams its portrait framebuffer); the viewer maps touches back through it. A device orientation that is
@@ -233,7 +252,8 @@ a frame is told. On a screen that moves by itself the frame proves the input was
 how much longer a drag takes on the device than under the finger, frames per second, KB per frame and time to the first
 frame, with the delay and the bandwidth of each network leg as options. Compare two revisions with the same options.
 
-Measured on 2027-01-01 on the Mac, with the delays between Mac, hub and viewer simulated (26 ms each way, as measured
+Measured on 2027-01-01 on the Mac with the newer rig, with the delays between Mac, hub and viewer simulated (26 ms each
+way, as measured
 then), touch → changed pixel in the median (p90 of a run varies from 165 to 380 ms on iOS, before and after):
 
 |                                         | Before          | Hub's path     | Direct, viewer 30 ms away | Direct, on the Mac |
@@ -269,7 +289,9 @@ relay on the server's machine. browse gives clients no CDP and shows every tab t
 tabs the session's calls named or opened, and their popups. Liveness is one tab list every 5 s for every browse resource
 (no relay or no browser: `stopped`; none of its tabs left: it goes); frames are polled captures in CSS pixels (every
 100 ms while an input runs and for 2 s after it, else every 250 ms in control, 1 s watching, 2 s on economy). The
-address, the focus and the tab list are read beside the captures, never before one. These resources outlive a restart of the server, without the handoff,
+address, the focus, the login and the tab list are read beside the captures, never before one, and a reading older than
+another already shown does not count. A capture not answered in 3 s is given up and tried again. These resources outlive
+a restart of the server, without the handoff,
 the control and the machine. The contract and its trade-offs are in [browse-handoff-remoto.md](browse-handoff-remoto.md).
 
 Its `meta` in the stream, replaced whole on every change: `{ url, title, canGoBack, canGoForward, targetID, tabs:
