@@ -200,6 +200,8 @@ export function createBroker(options: BrokerOptions) {
   const locks = new Map<string, { token: string; since: number; expiresAt: number }>()
   /** Resources Alexandre gave back whose adapter still empties what he typed: agents wait (`locks`). */
   const clearing = new Map<string, { expiresAt: number }>()
+  /** How the last login went, by the control that asked: a viewer whose socket dropped meanwhile hears it on its next. */
+  const logins = new Map<string, { readonly token: string; readonly message: ResourceProtocol.ServerMessage }>()
   const lives = new Map<string, Live>()
   const snapshots = new Map<string, { at: number; maxWidth?: number; image: Promise<Image> }>()
   const queues = new Map<string, ReturnType<typeof makeInputQueue>>()
@@ -519,6 +521,7 @@ export function createBroker(options: BrokerOptions) {
    * Alexandre controls a tab, and empties the secrets he left. Until then (`clearMs` at most) agents stay out.
    */
   const clear = (entry: Entry) => {
+    logins.delete(entry.id)
     const mark = { expiresAt: now() + clearMs }
     clearing.set(entry.id, mark)
     const cleared = (async () => {
@@ -761,6 +764,8 @@ export function createBroker(options: BrokerOptions) {
     live.viewers.add(viewer)
     viewer.live = live
     viewer.text(controlMessage(id, viewer))
+    const login = logins.get(id)
+    if (login && login.token === viewer.lock && login.token === locks.get(id)?.token) viewer.text(login.message)
     if (live.hello) viewer.text(live.hello)
     if (live.meta) viewer.text({ type: "meta", value: live.meta })
     if (live.keyframe) offer(viewer, live.keyframe, live.hello?.format === "h264")
@@ -979,7 +984,10 @@ export function createBroker(options: BrokerOptions) {
         if (!entry) return
         if (event.type !== "login") return adapterOf(entry).input(entry, event)
         const result = await adapterOf(entry).login?.(entry, event)
-        toController(id, { type: "login", id: event.id, result: result ?? "failed" })
+        const message = { type: "login", id: event.id, result: result ?? "failed" } as const
+        const lock = locks.get(id)
+        if (lock) logins.set(id, { token: lock.token, message })
+        toController(id, message)
       },
       holds: (token) => locks.get(id)?.token === token,
       failed: (error) => {

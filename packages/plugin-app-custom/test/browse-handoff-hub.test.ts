@@ -292,6 +292,12 @@ test("a login's result goes to the viewer in control alone; one that is not a li
   await watching.next((message) => message.type === "pong")
   expect(texts(watching, "login")).toEqual([])
   expect(JSON.stringify(controlling.messages)).not.toContain("falsa")
+  // The socket may have dropped while it was typed: the next one in control hears it, a watching one does not.
+  const back = socket(url(resource.id, "control"))
+  const other = socket(url(resource.id, "view"))
+  expect(await back.next((message) => message.type === "login")).toMatchObject({ id: "1", result: "filled" })
+  await other.next((message) => message.type === "hello")
+  expect(texts(other, "login")).toEqual([])
 })
 
 test("agents stay out of a tab given back, or whose handoff ended, until the secrets typed there are gone", async () => {

@@ -9,7 +9,7 @@
 
 /** Words as the rules compare them: no accents, camelCase and punctuation split. */
 const helpers = `
-  const kept = (globalThis.__opencodeLogin ??= { fields: {}, secrets: new Set() })
+  const kept = (globalThis.__opencodeLogin ??= { fields: {}, boxes: [], secrets: new Set() })
   const words = (...parts) => " " + parts.filter((part) => typeof part === "string").join(" ")
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2").normalize("NFD").replace(/[\\u0300-\\u036f]/g, "")
     .toLowerCase().replace(/[^a-z0-9]+/g, " ") + " "
@@ -158,6 +158,7 @@ export const pageScript = (sticky = false) => `(() => {
   }
   const names = ["username", "password", "code"].filter((name) => group?.[name])
   kept.fields = Object.fromEntries(names.map((name) => [name, group[name]]))
+  kept.boxes = group?.boxes ?? []
   return {
     origin: location.origin,
     focus,
@@ -176,6 +177,8 @@ export const confirmScript = `(element, expected) => {
   ${helpers}
   if (location.origin !== expected.origin || kept.fields[expected.field] !== element || !element.isConnected) return false
   if (expected.field !== "username") kept.secrets.add(element)
+  // A code in boxes goes on to the next ones.
+  if (expected.field === "code") kept.boxes.forEach((box) => kept.secrets.add(box))
   return true
 }`
 
