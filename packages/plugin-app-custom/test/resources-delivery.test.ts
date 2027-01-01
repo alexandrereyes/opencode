@@ -257,6 +257,41 @@ describe("input queue", () => {
     ])
   })
 
+  test("inputs on their way keep their order; the hand-back waits for all of them before it lifts the finger", async () => {
+    const sent: ResourceProtocol.Input[] = []
+    const answers: (() => void)[] = []
+    const queue = makeInputQueue({
+      window: 3,
+      apply: (event) => {
+        sent.push(event)
+        return new Promise((resolve) => answers.push(resolve))
+      },
+      holds: () => true,
+      failed: () => {},
+    })
+    const touch = (phase: "began" | "moved" | "cancelled", y: number) => ({ type: "touch" as const, phase, x: 0.5, y })
+    queue.enqueue("t", [touch("began", 0.1), touch("moved", 0.2)])
+    queue.enqueue("t", [touch("moved", 0.3)])
+    // No room for more: these become one.
+    queue.enqueue("t", [touch("moved", 0.4), touch("moved", 0.5)])
+    expect(sent).toEqual([touch("began", 0.1), touch("moved", 0.2), touch("moved", 0.3)])
+    answers.shift()!()
+    await Bun.sleep(0)
+    expect(sent.at(-1)).toEqual(touch("moved", 0.5))
+    const state = { done: false }
+    const reset = queue.reset().then(() => (state.done = true))
+    answers.splice(0, 2).forEach((answer) => answer())
+    await Bun.sleep(0)
+    expect(sent).toHaveLength(4)
+    answers.shift()!()
+    await Bun.sleep(0)
+    expect(sent.at(-1)).toEqual(touch("cancelled", 0.5))
+    expect(state.done).toBe(false)
+    answers.shift()!()
+    await reset
+    expect(sent).toHaveLength(5)
+  })
+
   test("nothing runs after control is given back, and fingers still down are lifted first", async () => {
     const hub = await serve()
     const gate = Promise.withResolvers<void>()

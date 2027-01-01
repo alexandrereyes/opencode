@@ -114,6 +114,11 @@ export interface Adapter {
   /** Resolves once applied; a device's, with the time then on the clock of its frames' `capturedAt`, if it says. */
   input(entry: Entry, event: Input): Promise<number | void>
   /**
+   * How many inputs may be on their way at once (1 by default): more only when the adapter applies them in the order it
+   * was called, without waiting for the one before.
+   */
+  readonly inputWindow?: number
+  /**
    * Completes a registration's metadata before the broker matches it: browse's integer for the tab `targetID` names by
    * integer or chosen id, which must be open.
    */

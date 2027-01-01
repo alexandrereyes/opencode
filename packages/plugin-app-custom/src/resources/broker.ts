@@ -968,7 +968,9 @@ export function createBroker(options: BrokerOptions) {
   }
 
   const inputQueue = (id: string) => {
+    const known = entries.get(id)
     const queue = makeInputQueue({
+      window: known && adapterOf(known).inputWindow,
       apply: async (event) => {
         const entry = entries.get(id)
         if (!entry) return

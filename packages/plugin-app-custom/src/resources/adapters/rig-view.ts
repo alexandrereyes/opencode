@@ -14,6 +14,8 @@ export const viewSettings = {
   lingerMs: 90_000,
   readyMs: 30_000,
   snapshotMs: 30_000,
+  /** Inputs sent without waiting for the answers: the rig applies them in order, and may be 50 ms away or more. */
+  inputWindow: 8,
   /** Above the 15 s the rig gives a simulator to paste a text. */
   inputMs: 20_000,
   /**
@@ -126,6 +128,7 @@ export function makeRigAdapter(options: { readonly command: () => string | undef
   return {
     lingerMs: viewSettings.lingerMs,
     paced: true,
+    inputWindow: viewSettings.inputWindow,
     async snapshot(entry, maxWidth) {
       return viewOf(entry).snapshot(maxWidth)
     },

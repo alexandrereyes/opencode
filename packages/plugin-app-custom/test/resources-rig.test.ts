@@ -349,6 +349,9 @@ test("Alexandre controls a reserved device; what he types never reaches a log; a
   ])
   await until(() => control.texts.some((text) => text.type === "error"))
   expect(control.texts).toContainEqual({ type: "error", message: "input_failed" })
+  // A device far away gets the next input before it has answered the one before.
+  control.send({ type: "input", events: [{ type: "text", text: "longe" }, { type: "key", key: "Tab" }] })
+  await until(() => lines().filter((line) => line.type === "input").length === 5, "the input sent without waiting")
   expect(log).not.toEqual([])
   expect(log.join()).not.toContain("falha")
 })

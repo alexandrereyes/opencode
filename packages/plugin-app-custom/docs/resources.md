@@ -119,7 +119,7 @@ frame exactly as viewers receive it (below, "Binary messages"). Kind `0x01` is J
 | `{ type: "ack", n }`                                 | Frames taken since the process started. At most 3 may be on the way, so with nobody watching the capture pauses |
 | `{ type: "profile", value: "standard" \| "economy" }` | The quality wanted from now on                                                                 |
 | `{ type: "snapshot", id, maxWidth? }`                | One picture, also without a stream; answered with the same `id`                                |
-| `{ type: "input", id, event }`                       | One input of the stream protocol; the next comes only after the answer                         |
+| `{ type: "input", id, event }`                       | One input of the stream protocol; up to 8 without an answer, to be applied in the order they come |
 | `{ type: "stop" }`                                   | End the process; so do the end of its stdin and SIGTERM. It has 10 s to clean up before SIGKILL |
 
 | Rig → server                                             |                                                                                          |
@@ -201,12 +201,14 @@ frame, with the delay and the bandwidth of each network leg as options. Compare 
 
 ## Input queue
 
-Inputs run one at a time per resource, in order, through a bounded queue (128 pending; lifting a finger is always
+Inputs run in order per resource, through a bounded queue (128 pending; lifting a finger is always
 accepted, anything else beyond the limit gets `input_overflow`). Consecutive moves of the same finger collapse into
 the newest position and adjacent text joins into one insert; `began`/`ended`/`cancelled`, keys, buttons and text
-keep their order. Every input carries the control token that queued it and runs only if that token still holds the
-resource. Giving control back (or expiry) drops pending inputs at once, waits for the input in flight, lifts fingers
-still down (`touch cancelled` at their last position) and only then announces the hand-back to viewers and the
+keep their order. A rig device takes up to 8 inputs without waiting for the answers, since it applies them in the order
+they arrive: one at a time, a device 50 ms away took 16 points of a drag per second and heard of its end 100 ms late. The
+browser takes one at a time. Every input carries the control token that queued it and is sent only if that token still
+holds the resource. Giving control back (or expiry) drops pending inputs at once, waits for the inputs in flight, lifts
+fingers still down (`touch cancelled` at their last position) and only then announces the hand-back to viewers and the
 session. After Expo serve-emu's `control-input-queue.ts` (expo-device-hub rev `42918bc`).
 
 ## Browser
