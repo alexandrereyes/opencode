@@ -23,7 +23,12 @@ import type { Adapter, Entry, Image, Probe, StreamSink } from "./types.js"
  */
 
 export const browseSettings = {
-  /** Between the starts of two captures: while Alexandre controls the tab, while he only watches, on economy. */
+  /**
+   * Between the starts of two captures: while an input runs and for `activeForMs` after it, while Alexandre controls
+   * the tab without touching it, while he only watches, on economy.
+   */
+  activeMs: 100,
+  activeForMs: 2_000,
   controlledMs: 250,
   watchingMs: 1_000,
   economyMs: 2_000,
@@ -175,6 +180,9 @@ interface View {
   stale: boolean
   /** The next capture follows at once (after an input). */
   hurry: boolean
+  /** Inputs queued or running, and when the last one came or ended (`browseSettings.activeMs`). */
+  working: number
+  usedAt: number
   wake?: () => void
   gesture?: { readonly start: Point; last: Point; readonly at: number; mode?: "scroll" | "drag" }
   /** Inputs run one after another, in order. */
@@ -248,6 +256,8 @@ export function makeBrowseAdapter() {
       tabs: [],
       stale: true,
       hurry: false,
+      working: 0,
+      usedAt: 0,
       queue: Promise.resolve(),
     }
     views.set(entry.id, view)
@@ -354,7 +364,12 @@ export function makeBrowseAdapter() {
   const enqueue = (view: View, work: (tab: number) => Promise<unknown>) => {
     const run = view.queue.then(async () => work(await tabOf(view)))
     view.queue = run.catch(() => undefined)
-    return run.finally(() => hurry(view))
+    view.working++
+    return run.finally(() => {
+      view.working--
+      view.usedAt = Date.now()
+      hurry(view)
+    })
   }
 
   const act = (view: View, name: string, args: Record<string, unknown>) =>
@@ -444,6 +459,13 @@ export function makeBrowseAdapter() {
     view.stale = true
   }
 
+  /** Between the starts of two captures now. */
+  const gap = (view: View, economy: boolean) => {
+    if (!view.controlled) return economy ? browseSettings.economyMs : browseSettings.watchingMs
+    const active = view.working > 0 || Date.now() - view.usedAt < browseSettings.activeForMs
+    return active ? browseSettings.activeMs : browseSettings.controlledMs
+  }
+
   /** Waits `ms` before the next capture, or less when an input or the end of the stream comes first. */
   const pause = (view: View, ms: number, signal: AbortSignal) =>
     new Promise<void>((resolve) => {
@@ -527,6 +549,7 @@ export function makeBrowseAdapter() {
       let previous: Uint8Array | undefined
       let stateAt = 0
       let noticeAt = 0
+      let reading = false
       try {
         while (!signal.aborted) {
           const started = Date.now()
@@ -581,18 +604,17 @@ export function makeBrowseAdapter() {
             previous = frame.data
             sink.frame(frame.data, { keyframe: true, capturedAt: at })
           }
-          if (view.stale || Date.now() - stateAt >= browseSettings.stateMs) {
+          // Beside the captures: on a busy page these reads take longer than a capture, and would hold the next one.
+          if (!reading && (view.stale || Date.now() - stateAt >= browseSettings.stateMs)) {
             view.stale = false
             stateAt = Date.now()
-            await refresh(view, tab, signal)
-            publish(view)
+            reading = true
+            void refresh(view, tab, signal).finally(() => {
+              reading = false
+              publish(view)
+            })
           }
-          const gap = view.controlled
-            ? browseSettings.controlledMs
-            : economy
-              ? browseSettings.economyMs
-              : browseSettings.watchingMs
-          await pause(view, started + gap - Date.now(), signal)
+          await pause(view, started + gap(view, economy) - Date.now(), signal)
         }
       } finally {
         if (view.sink === sink) view.sink = undefined
@@ -602,6 +624,7 @@ export function makeBrowseAdapter() {
     async input(entry: Entry, event: Input) {
       const view = viewOf(entry)
       view.controlled = true
+      view.usedAt = Date.now()
       switch (event.type) {
         case "touch":
           return touch(view, event)

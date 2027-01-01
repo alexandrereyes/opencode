@@ -217,7 +217,8 @@ A `chrome:browse:<owner>` resource is an OpenCode session's tabs in Alexandre's 
 relay on the server's machine. browse gives clients no CDP and shows every tab to every caller, so the server keeps the
 tabs the session's calls named or opened, and their popups. Liveness is one tab list every 5 s for every browse resource
 (no relay or no browser: `stopped`; none of its tabs left: it goes); frames are polled captures in CSS pixels (every
-250 ms in control, 1 s watching, 2 s on economy). These resources outlive a restart of the server, without the handoff,
+100 ms while an input runs and for 2 s after it, else every 250 ms in control, 1 s watching, 2 s on economy). The
+address, the focus and the tab list are read beside the captures, never before one. These resources outlive a restart of the server, without the handoff,
 the control and the machine. The contract and its trade-offs are in [browse-handoff-remoto.md](browse-handoff-remoto.md).
 
 Its `meta` in the stream, replaced whole on every change: `{ url, title, canGoBack, canGoForward, targetID, tabs:

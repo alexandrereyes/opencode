@@ -208,15 +208,16 @@ browse (0.1.0 to 0.1.5) has no screencast and no CDP for clients, so the viewer 
 
 - **Frames** are `screenshot { tab, format: "jpeg", scale: "css" }`: one image pixel per CSS pixel (browse scales a
   capture over 8000 px down and says by how much; the adapter maps through it), so touches map to CSS pixels with no
-  zoom correction. Captures are polled, never two at once: every 250 ms while Alexandre controls the tab (from his
-  first input), every second while he only watches, every 2 s on the `economy` profile, and at once after each input.
+  zoom correction. Captures are polled, never two at once: every 100 ms while one of his inputs runs and for 2 s after
+  it, every 250 ms while Alexandre controls the tab without touching it (from his first input), every second while he only watches, every 2 s on the `economy` profile, and at once after each input.
   An unchanged frame is not sent again. Measured (`script/browse-relay-check.ts`, headless Chromium): browse 0.1.0,
   1265 × 657 CSS px, `screenshot` p50 25 ms, p90 35 ms; browse 0.1.5 (2026-11-22, which rounds captures to whole
   pixels), 1280 × 657, p50 27 ms, p90 41–56 ms (three runs on a loaded Mac); both 4 fps in control, 1 fps watching
   (one loaded run: 2 and 0.8), and a tap on Continue ends the handoff in about 1.2 s (browse's human-like click
   included). A scroll shows its end, not its motion.
 - **State** (`meta`, the same `ChromeState`): address, title and history (`navigation.canGoBack`/`canGoForward`) and
-  the focused field come from `eval` in browse's isolated world, every 2 s while streaming and after each input; the
+  the focused field come from `eval` in browse's isolated world, every 2 s while streaming and after each input, beside
+  the captures so that a slow page never holds its picture; the
   tab list is the relay's `tabs` narrowed to the resource's own (the broker tells the viewer when they change: a popup
   joins, another session takes one). Field values are never read.
 - **Input**: a tap is `click { x, y }` in CSS pixels at the release point; a finger (or the Mac's mouse) that moves

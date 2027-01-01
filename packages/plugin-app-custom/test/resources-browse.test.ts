@@ -200,8 +200,13 @@ test("the viewer gets frames in CSS pixels, the page's state and its own tabs; i
   const shots = fake.named("screenshot").length
   await viewer.until(() => fake.named("screenshot").length >= shots + 3)
   expect(viewer.frames).toHaveLength(1)
+  // A page slow to answer what it shows (address, focus) never holds its picture.
+  fake.state.hold.add("eval")
+  const reads = fake.named("eval").length
+  await viewer.until(() => fake.named("eval").length > reads)
   fake.state.frame = "frame-2"
   await viewer.until(() => viewer.frames.length === 2)
+  fake.release()
   expect(fake.named("screenshot").at(-1)?.arguments).toEqual({ tab: 10, format: "jpeg", quality: 70, scale: "css" })
 
   // A tap clicks in CSS pixels; on a field it tells the viewer to open the keyboard.
