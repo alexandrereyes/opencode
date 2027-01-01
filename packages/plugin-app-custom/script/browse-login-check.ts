@@ -18,7 +18,7 @@ import { callTool, jsonOf, relayEndpoint } from "../src/resources/adapters/brows
 import { createBroker } from "../src/resources/broker.js"
 import type { ResourceProtocol } from "../src/resources/protocol.js"
 import { Schema } from "effect"
-import { startLab, until } from "./browse-lab.js"
+import { alive, startLab, until } from "./browse-lab.js"
 
 const { values: flags } = parseArgs({
   options: {
@@ -67,7 +67,7 @@ const site = Bun.serve({
     const url = new URL(request.url)
     if (request.method === "POST") received.push({ path: url.pathname, body: await request.text() })
     const page = pages[url.pathname]
-    return new Response(page ?? "", {
+    return new Response(page ? page + alive : "", {
       status: page ? 200 : 404,
       headers: { "content-type": "text/html; charset=utf-8" },
     })

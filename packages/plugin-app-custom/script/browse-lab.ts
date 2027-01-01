@@ -97,12 +97,16 @@ export async function startLab(options: LabOptions) {
         { stdout: "ignore", stderr: "ignore" },
       ),
     )
-    const token = (await Bun.file(path.join(root, "browse/relay-token")).text()).trim()
     await until(
-      () =>
-        fetch(`http://127.0.0.1:${options.port}/extension/status`, { headers: { authorization: `Bearer ${token}` } })
+      async () => {
+        // The relay answers a moment before it writes its token.
+        const token = (await Bun.file(path.join(root, "browse/relay-token")).text()).trim()
+        return fetch(`http://127.0.0.1:${options.port}/extension/status`, {
+          headers: { authorization: `Bearer ${token}` },
+        })
           .then((response) => response.json())
-          .then((status: { connected?: boolean }) => status.connected === true),
+          .then((status: { connected?: boolean }) => status.connected === true)
+      },
       30_000,
       "the extension to pair",
     )
@@ -113,6 +117,12 @@ export async function startLab(options: LabOptions) {
   })
   return { root, stop, relayLog: path.join(root, "browse/logs/relay.log") }
 }
+
+/**
+ * Put in every page of a check: a headless Chromium paints nothing more on a still page after about a minute, and then
+ * browse's `screenshot` never answers.
+ */
+export const alive = `<i id=alive style="position:fixed;right:0;bottom:0;width:2px;height:2px;background:#eee"></i><script>{let n=0;(function f(){alive.style.opacity=n++%2?1:.9;requestAnimationFrame(f)})()}</script>`
 
 export async function until(condition: () => Promise<boolean> | boolean, timeout: number, what: string) {
   const deadline = Date.now() + timeout
