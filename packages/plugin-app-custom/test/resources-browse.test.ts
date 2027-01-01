@@ -199,6 +199,7 @@ test("the viewer gets frames in CSS pixels, the page's state and its own tabs; i
     focus: { editable: false },
     editTaps: 0,
     login: null,
+    passkey: null,
     viewport: { width: 1280, height: 800 },
   })
   // An unchanged page is not sent again.

@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "MyAgents: passkeys",
+  "version": "1.0.0",
+  "description": "Mostra no MyAgents os pedidos de passkey da aba que você controla por ele. Fora disso, não faz nada.",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAuH8i0AWOE0+dF+c9wmyNsUYGDyypG/vNqJ3pGi+2TNKfrBfYMsiCdPqbsftylYiA6fnsLj7auV9Dqgx1cz1xDHvWYSXRQdJjShT2nHPyJT9wDD/tAV8SlDOEuv1r4EaQc3o2Ss0nmIl12L47hiyky1v0V9Vk86YuXXpjeh/hZPuC2y5li5PKT0WONwoope0DgXkNkhZtZsRbRIijivPat2vo331gbOSxiwvEbVWPA31s2iCsNeAAwQAhbp0aZicG7PM00ML5BbaKkNNxk7pU7gKWKzmzlmd904msHlgzbYbG05QKW/HpoBFY8Uo0CHmzCrByyfuCl+XJK1BYXok5kQIDAQAB",
+  "permissions": ["alarms", "idle", "tabs", "webAuthenticationProxy", "webNavigation"],
+  "background": { "service_worker": "background.js", "type": "module" }
+}

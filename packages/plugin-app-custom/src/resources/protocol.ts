@@ -90,7 +90,17 @@ export const Login = Schema.Struct({
 /** `changed`: the page no longer asks for it there and nothing was typed. `failed`: it may be partly typed. */
 export type LoginResult = "filled" | "changed" | "failed"
 
-export const Input = Schema.Union([Touch, Scroll, Key, Text, Button, Navigate, Login]).annotate({
+/**
+ * The answer to the passkey request in `meta.passkey` (Chrome): `decline` makes the site offer its other ways in;
+ * `approve` also brings the tab to the front of the Mac's Chrome, where the passkey is, for the site to ask again.
+ */
+export const Passkey = Schema.Struct({
+  type: Schema.Literal("passkey"),
+  id: Schema.String.check(Schema.isMaxLength(64)),
+  action: Schema.Literals(["decline", "approve"]),
+})
+
+export const Input = Schema.Union([Touch, Scroll, Key, Text, Button, Navigate, Login, Passkey]).annotate({
   identifier: "ResourceProtocol.Input",
 })
 export type Input = typeof Input.Type
