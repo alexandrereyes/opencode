@@ -15,7 +15,7 @@ import { makeBrowseAdapter, type ChromeState } from "../src/resources/adapters/c
 import { createBroker } from "../src/resources/broker.js"
 import { companionID, makeCompanion } from "../src/resources/companion.js"
 import type { ResourceProtocol } from "../src/resources/protocol.js"
-import { alive, startLab, until } from "./browse-lab.js"
+import { startLab, until } from "./browse-lab.js"
 
 const { values: flags } = parseArgs({
   options: {
@@ -52,7 +52,7 @@ window.asked=[];window.ask=async()=>{const i=asked.push("pending")-1;stop=new Ab
 const site = Bun.serve({
   hostname: "127.0.0.1",
   port: 0,
-  fetch: () => new Response(page + alive, { headers: { "content-type": "text/html" } }),
+  fetch: () => new Response(page, { headers: { "content-type": "text/html" } }),
 })
 const failures: string[] = []
 const check = (name: string, ok: boolean, detail?: unknown) => {

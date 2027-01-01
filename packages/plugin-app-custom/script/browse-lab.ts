@@ -118,12 +118,6 @@ export async function startLab(options: LabOptions) {
   return { root, stop, relayLog: path.join(root, "browse/logs/relay.log") }
 }
 
-/**
- * Put in every page of a check: a headless Chromium paints nothing more on a still page after about a minute, and then
- * browse's `screenshot` never answers.
- */
-export const alive = `<i id=alive style="position:fixed;right:0;bottom:0;width:2px;height:2px;background:#eee"></i><script>{let n=0;(function f(){alive.style.opacity=n++%2?1:.9;requestAnimationFrame(f)})()}</script>`
-
 export async function until(condition: () => Promise<boolean> | boolean, timeout: number, what: string) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
