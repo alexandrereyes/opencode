@@ -61,6 +61,7 @@
     "effect": "catalog:"
   },
   "devDependencies": {
+    "happy-dom": "20.11.1",
     "@modelcontextprotocol/sdk": "1.29.0",
     "@opencode/client": "workspace:*",
     "@opencode/core": "workspace:*",

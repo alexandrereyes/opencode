@@ -45,6 +45,8 @@ export async function fakeRelay() {
       string,
       unknown
     >,
+    /** What the same scripts answer in an iframe, by its selector. */
+    frames: {} as Record<string, unknown>,
     /** Tools that wait until `release()` (or until their call is cancelled). */
     hold: new Set<string>(),
   }
@@ -78,8 +80,8 @@ export async function fakeRelay() {
     if (name === "eval") {
       const expression = String(args.expression)
       if (expression === "[innerWidth, innerHeight]") return text([state.view.width, state.view.height])
-      if (expression.includes("canGoBack")) return text(state.page)
-      return text(state.page.focus)
+      if (typeof args.frame === "string") return text(state.frames[args.frame])
+      return text({ origin: URL.parse(String(state.page.url))?.origin ?? "null", ...state.page })
     }
     return text({})
   }

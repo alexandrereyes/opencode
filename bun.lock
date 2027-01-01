@@ -454,6 +454,7 @@
         "@tsconfig/bun": "catalog:",
         "@types/bun": "catalog:",
         "@typescript/native": "catalog:",
+        "happy-dom": "20.11.1",
         "typescript": "catalog:",
       },
     },
