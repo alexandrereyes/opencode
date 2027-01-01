@@ -319,6 +319,27 @@ test("while a handoff waits the viewer keeps to its tab, cannot navigate, and en
   ])
 })
 
+test("a login inside another site's iframe is read there, and named by its own origin", async () => {
+  Object.assign(browseSettings, { controlledMs: 10, watchingMs: 10, stateMs: 0 })
+  const fake = await relay()
+  fake.state.tabs = relayTabs()
+  const state = { url: "http://127.0.0.1:5191/", title: "Pagar", canGoBack: false, canGoForward: false }
+  fake.state.page = { ...state, focus: { editable: true, field: "text" }, inner: "#frame" }
+  fake.state.frames["#frame"] = {
+    origin: "https://login.banco.example",
+    focus: { editable: true, field: "one-time-code" },
+    login: { fields: ["code"], paths: { code: "#c" }, boxes: true },
+  }
+  const adapter = makeBrowseAdapter()
+  const entry = browseEntry({ browse: A, targetID: "10" }, [10])
+  const viewer = watch(adapter, entry)
+  stops.push(() => viewer.stop())
+  await viewer.until(() => viewer.states.at(-1)?.login !== undefined)
+  const origin = "https://login.banco.example"
+  expect(viewer.states.at(-1)?.login).toEqual({ origin, embedded: true, fields: ["code"] })
+  expect(viewer.states.at(-1)?.focus).toEqual({ editable: true, field: "one-time-code", origin })
+})
+
 /** The real broker and browse adapter over the fake relay, as the plugin registers sessions' browse calls. */
 async function brokerOver(fake: Awaited<ReturnType<typeof relay>>, file: string) {
   const broker = createBroker({ browse: makeBrowseAdapter(), file, machine: async () => undefined })

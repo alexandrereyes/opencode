@@ -65,6 +65,10 @@ export const Navigate = Schema.Struct({
   target: optional(Schema.String.check(Schema.isMaxLength(200))),
 })
 
+/** What a page's login asks for. */
+export const LoginField = Schema.Literals(["username", "password", "code"])
+export type LoginField = typeof LoginField.Type
+
 export const Input = Schema.Union([Touch, Scroll, Key, Text, Button, Navigate]).annotate({
   identifier: "ResourceProtocol.Input",
 })
