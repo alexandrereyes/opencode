@@ -97,12 +97,16 @@ export async function startLab(options: LabOptions) {
         { stdout: "ignore", stderr: "ignore" },
       ),
     )
-    const token = (await Bun.file(path.join(root, "browse/relay-token")).text()).trim()
     await until(
-      () =>
-        fetch(`http://127.0.0.1:${options.port}/extension/status`, { headers: { authorization: `Bearer ${token}` } })
+      async () => {
+        // The relay answers a moment before it writes its token.
+        const token = (await Bun.file(path.join(root, "browse/relay-token")).text()).trim()
+        return fetch(`http://127.0.0.1:${options.port}/extension/status`, {
+          headers: { authorization: `Bearer ${token}` },
+        })
           .then((response) => response.json())
-          .then((status: { connected?: boolean }) => status.connected === true),
+          .then((status: { connected?: boolean }) => status.connected === true)
+      },
       30_000,
       "the extension to pair",
     )
