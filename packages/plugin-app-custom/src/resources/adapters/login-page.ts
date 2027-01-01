@@ -1,11 +1,15 @@
 /**
  * What the browse adapter runs in a page (browse's isolated world) about logins: which fields ask for a user name, a
- * password or a code, and where they are. Nothing here ever returns a field's value. Each document is read on its own:
- * an iframe that has the focus is named in `inner`, and read in its turn.
+ * password or a code, where they are, and emptying what Alexandre typed there. Nothing here ever returns a field's
+ * value. Each document is read on its own: an iframe that has the focus is named in `inner`, and read in its turn.
+ *
+ * What the page keeps between the scripts (`globalThis.__opencodeLogin`, which the page's own world cannot see) are
+ * the elements themselves: the login's fields as last read, and the ones that received a secret.
  */
 
 /** Words as the rules compare them: no accents, camelCase and punctuation split. */
 const helpers = `
+  const kept = (globalThis.__opencodeLogin ??= { fields: {}, secrets: new Set() })
   const words = (...parts) => " " + parts.filter((part) => typeof part === "string").join(" ")
     .replace(/([a-z0-9])([A-Z])/g, "$1 $2").normalize("NFD").replace(/[\\u0300-\\u036f]/g, "")
     .toLowerCase().replace(/[^a-z0-9]+/g, " ") + " "
@@ -21,10 +25,10 @@ const helpers = `
 
 /**
  * Reads the document: the focused element, as the viewer's keyboard needs it, and its login, if it asks for one.
- * A login counts only where Alexandre would expect it: the focus is in it, or nothing has the focus
+ * Without `sticky`, a login counts only where Alexandre would expect it: the focus is in it, or nothing has the focus
  * and the page (or the dialog it is in) is about signing in.
  */
-export const pageScript = () => `(() => {
+export const pageScript = (sticky = false) => `(() => {
   ${helpers}
   const LOGIN = /\\b(log ?in|log ?on|sign ?in|entrar|entre (com|na|no)|acess(ar|e|o)|identific\\w*|identif(y|ier)|auth\\w*|sso|oauth\\w*|sess(ion|ao)|iniciar sesion|connexion|anmelden)\\b/
   const WHO = /\\b(user\\w*|usuario|login\\w*|logon|identif\\w*|e ?mail|cpf|cnpj|account|conta|phone|telefone|celular|member|matricula|apelido|nickname)\\b/
@@ -147,12 +151,13 @@ export const pageScript = () => `(() => {
   const real = groups.filter((group) => !group.single || !groups.some((other) => other.password))
   const mine = real.find((group) => group.all.includes(active))
   const asked = (group) => LOGIN.test(page) || (group.code && CODE.test(page)) || closest(group.all[0], "dialog, [role=dialog], [aria-modal=true]") !== null
-  const group = mine ?? (!focus.editable ? real.find(asked) : undefined)
+  const group = mine ?? (${sticky} ? real[0] : !focus.editable ? real.find(asked) : undefined)
   if (mine) {
     if (active === mine.username) focus.field = "username"
     if (mine.boxes?.includes(active)) focus.field = "one-time-code"
   }
   const names = ["username", "password", "code"].filter((name) => group?.[name])
+  kept.fields = Object.fromEntries(names.map((name) => [name, group[name]]))
   return {
     origin: location.origin,
     focus,
@@ -161,4 +166,39 @@ export const pageScript = () => `(() => {
       ? { login: { fields: names, paths: Object.fromEntries(names.map((name) => [name, path(group[name])])), boxes: (group.boxes?.length ?? 0) > 1 } }
       : {}),
   }
+})()`
+
+/**
+ * Run on the element a login's value is about to go to, by its browse ref: whether it is still the field `pageScript`
+ * found, on the same origin. Marks it as holding a secret first, so that it is emptied even if the typing is cut off.
+ */
+export const confirmScript = `(element, expected) => {
+  ${helpers}
+  if (location.origin !== expected.origin || kept.fields[expected.field] !== element || !element.isConnected) return false
+  if (expected.field !== "username") kept.secrets.add(element)
+  return true
+}`
+
+/** Marks the focused field as holding a secret when it is a password: Alexandre types there with the keyboard. */
+export const markScript = `(() => {
+  ${helpers}
+  const active = deepActive()
+  if (!active || !isPassword(active)) return false
+  kept.secrets.add(active)
+  return true
+})()`
+
+/** How many marked fields still hold something; with `clear`, empties them as if Alexandre had deleted the text. */
+export const sweepScript = (clear: boolean) => `(() => {
+  ${helpers}
+  const left = [...kept.secrets].filter((element) => element.isConnected && element.value !== "")
+  if (!${clear}) return left.length
+  const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set
+  left.forEach((element) => {
+    set.call(element, "")
+    element.dispatchEvent(new Event("input", { bubbles: true }))
+    element.dispatchEvent(new Event("change", { bubbles: true }))
+  })
+  kept.secrets.clear()
+  return left.length
 })()`

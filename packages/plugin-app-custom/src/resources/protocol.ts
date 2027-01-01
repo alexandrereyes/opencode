@@ -69,7 +69,28 @@ export const Navigate = Schema.Struct({
 export const LoginField = Schema.Literals(["username", "password", "code"])
 export type LoginField = typeof LoginField.Type
 
-export const Input = Schema.Union([Touch, Scroll, Key, Text, Button, Navigate]).annotate({
+/** One line without control characters: a login never presses a key or leaves its field. */
+const Credential = (limit: number) =>
+  Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(limit), Schema.isPattern(/^[^\p{Cc}\u2028\u2029]+$/u))
+
+/**
+ * A login Alexandre confirmed in the app (Chrome), typed in the fields of `meta.login` and not sent. `target` and
+ * `origin` are the tab and the site he saw: if the page moved on, nothing is typed. The viewer in control gets a
+ * `login` message with the same `id`. Never log or echo the values.
+ */
+export const Login = Schema.Struct({
+  type: Schema.Literal("login"),
+  id: Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(64)),
+  target: Schema.String.check(Schema.isMaxLength(200)),
+  origin: Schema.String.check(Schema.isMaxLength(2_000)),
+  username: optional(Credential(512)),
+  password: optional(Credential(512)),
+  code: optional(Credential(64)),
+})
+/** `changed`: the page no longer asks for it there and nothing was typed. `failed`: it may be partly typed. */
+export type LoginResult = "filled" | "changed" | "failed"
+
+export const Input = Schema.Union([Touch, Scroll, Key, Text, Button, Navigate, Login]).annotate({
   identifier: "ResourceProtocol.Input",
 })
 export type Input = typeof Input.Type
@@ -152,6 +173,8 @@ export type ServerMessage =
   | { readonly type: "pong"; readonly t: number; readonly hub: number }
   | { readonly type: "control"; readonly holder: "user" | null; readonly expiresAt?: number; readonly mine: boolean }
   | { readonly type: "meta"; readonly value: Record<string, unknown> }
+  /** To the viewer in control: how its `login` input with this `id` went. */
+  | { readonly type: "login"; readonly id: string; readonly result: LoginResult }
   | { readonly type: "error"; readonly message: string }
   /**
    * The stream ended and the socket closes. `kept: true` (rev. 2026-11-09): only a browse handoff ended, its resource

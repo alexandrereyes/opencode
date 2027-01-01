@@ -1,4 +1,4 @@
-import type { Hello, Input, Profile } from "../protocol.js"
+import type { Hello, Input, LoginResult, Profile } from "../protocol.js"
 import type { Resources } from "../rpc.js"
 import type { BrowseTab } from "./browse-relay.js"
 
@@ -111,13 +111,17 @@ export interface Adapter {
   probe?(entries: readonly Entry[]): Promise<ReadonlyMap<string, Probe>>
   snapshot(entry: Entry, maxWidth?: number): Promise<Image>
   stream(entry: Entry, sink: StreamSink, signal: AbortSignal): Promise<void>
-  input(entry: Entry, event: Input): Promise<void>
+  /** A `login` resolves with how it went, which the broker tells the viewer in control. */
+  input(entry: Entry, event: Input): Promise<LoginResult | void>
   /**
    * Completes a registration's metadata before the broker matches it: browse's integer for the tab `targetID` names by
    * integer or chosen id, which must be open.
    */
   identify?(meta: Resources.Meta): Promise<Resources.Meta>
-  /** Alexandre's control ended (returned or expired): undo viewer-only behavior. */
+  /**
+   * Alexandre's control ended (returned, expired, or with its handoff): undo viewer-only behavior and empty the secrets
+   * he left in the page. The agents stay out until it resolves.
+   */
   released?(entry: Entry): Promise<void>
   /** The resource left the registry: close what the adapter keeps open for it. */
   forget?(entry: Entry): Promise<void>

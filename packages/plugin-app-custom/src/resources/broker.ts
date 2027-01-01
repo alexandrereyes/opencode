@@ -176,6 +176,8 @@ const statsMs = 2_000
 const mjpegRepeatMs = 100
 const stoppedRetentionMs = 7 * 24 * 3_600_000
 const portRetryMs = 5_000
+/** The longest agents wait for a resource Alexandre gave back to be cleared of his secrets. */
+const clearMs = 12_000
 
 /**
  * The session resources of this server (`docs/resources.md`): the rig's devices and the sessions' browser tabs, with
@@ -188,6 +190,8 @@ export function createBroker(options: BrokerOptions) {
   const secret = randomBytes(32).toString("base64url")
   const entries = new Map<string, Entry>()
   const locks = new Map<string, { token: string; since: number; expiresAt: number }>()
+  /** Resources Alexandre gave back whose adapter still empties what he typed: agents wait (`locks`). */
+  const clearing = new Map<string, { expiresAt: number }>()
   const lives = new Map<string, Live>()
   const snapshots = new Map<string, { at: number; maxWidth?: number; image: Promise<Image> }>()
   const queues = new Map<string, ReturnType<typeof makeInputQueue>>()
@@ -478,10 +482,13 @@ export function createBroker(options: BrokerOptions) {
     purposes.delete(id)
     entries.set(id, { ...rest, ...(purpose ? { purpose } : {}), updatedAt: now() })
     snapshots.delete(id)
+    const cleared = clear(entry)
     locks.delete(id)
     await queues.get(id)?.reset()
     queues.delete(id)
     endViewers(id, { type: "end", reason, kept: true })
+    // The agent's call ends next: nothing Alexandre typed in secret may still be in the page.
+    await cleared
     // The next connection opens without the handoff's locks.
     void options.browse.forget?.(entry).catch(() => undefined)
     persist()
@@ -500,19 +507,34 @@ export function createBroker(options: BrokerOptions) {
   }
 
   /**
+   * Once the input in flight finishes, the adapter undoes viewer-only behavior, such as the faster captures while
+   * Alexandre controls a tab, and empties the secrets he left. Until then (`clearMs` at most) agents stay out.
+   */
+  const clear = (entry: Entry) => {
+    const mark = { expiresAt: now() + clearMs }
+    clearing.set(entry.id, mark)
+    const cleared = (async () => {
+      await queues.get(entry.id)?.reset()
+      await adapterOf(entry).released?.(entry)
+    })().catch(() => undefined)
+    return Promise.race([cleared, new Promise<void>((resolve) => setTimeout(resolve, clearMs).unref())]).finally(
+      () => clearing.get(entry.id) === mark && clearing.delete(entry.id),
+    )
+  }
+
+  /**
    * Ends Alexandre's control. New inputs are refused at once and pending ones are dropped; the input in flight
-   * finishes and fingers still down are lifted before viewers and the session hear about the hand-back.
+   * finishes and fingers still down are lifted before viewers and the session hear about the hand-back. The session
+   * hears of it once the secrets he typed are gone from the page.
    */
   const release = async (id: string, reason: "returned" | "expired") => {
+    const held = entries.get(id)
     if (!locks.delete(id)) return
+    const cleared = held && clear(held)
     await queues.get(id)?.reset()
-    const entry = entries.get(id)
-    // Adapters undo viewer-only behavior, such as the faster captures while he controls a tab.
-    if (entry)
-      void adapterOf(entry)
-        .released?.(entry)
-        .catch(() => undefined)
     broadcastControl(id)
+    await cleared
+    const entry = entries.get(id)
     if (entry)
       emit({
         type: "released",
@@ -937,22 +959,24 @@ export function createBroker(options: BrokerOptions) {
     return queue.enqueue(token, events) ? ("ok" as const) : ("input_overflow" as const)
   }
 
+  const toController = (id: string, message: ResourceProtocol.ServerMessage) => {
+    const lock = locks.get(id)
+    lives.get(id)?.viewers.forEach((viewer) => lock && viewer.lock === lock.token && viewer.text(message))
+  }
+
   const inputQueue = (id: string) => {
     const queue = makeInputQueue({
       apply: async (event) => {
         const entry = entries.get(id)
-        if (entry) await adapterOf(entry).input(entry, event)
+        if (!entry) return
+        const result = await adapterOf(entry).input(entry, event)
+        if (event.type === "login") toController(id, { type: "login", id: event.id, result: result ?? "failed" })
       },
       holds: (token) => locks.get(id)?.token === token,
       failed: (error) => {
         // Text may be a password: report the failure without the event.
         console.error(`resources: ${id} input failed`, error instanceof Error ? error.message : "unknown")
-        const lock = locks.get(id)
-        lives
-          .get(id)
-          ?.viewers.forEach(
-            (viewer) => lock && viewer.lock === lock.token && viewer.text({ type: "error", message: "input_failed" }),
-          )
+        toController(id, { type: "error", message: "input_failed" })
       },
     })
     queues.set(id, queue)
@@ -1202,9 +1226,9 @@ export function createBroker(options: BrokerOptions) {
     control,
     ticket,
     snapshot,
-    /** What Alexandre controls now. */
+    /** What Alexandre controls now, or gave back and is still being cleared of what he typed in secret. */
     locks: () =>
-      [...locks].flatMap(([id, lock]): Lock[] => {
+      [...new Map([...clearing, ...locks])].flatMap(([id, lock]): Lock[] => {
         const entry = entries.get(id)
         if (!entry) return []
         return [

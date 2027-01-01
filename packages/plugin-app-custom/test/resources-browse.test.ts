@@ -5,7 +5,9 @@ import path from "node:path"
 import { callTool, RelayError, relayPort, relayTokenFile } from "../src/resources/adapters/browse-relay"
 import { browseSettings, makeBrowseAdapter } from "../src/resources/adapters/chrome-browse"
 import { createBroker } from "../src/resources/broker"
-import { browseEntry, fakeRelay, handoffEntry, token, useRelay, watch } from "./fixture/fake-browse"
+import { sweepScript } from "../src/resources/adapters/login-page"
+import { loginSettings } from "../src/resources/adapters/login"
+import { browseEntry, fakeRelay, handoffEntry, refOf, token, useRelay, watch } from "./fixture/fake-browse"
 
 /**
  * The browse adapter (`docs/browse-handoff-remoto.md`, rev. 2026-11-22) and its relay client against a
@@ -14,9 +16,11 @@ import { browseEntry, fakeRelay, handoffEntry, token, useRelay, watch } from "./
  */
 
 const saved = { ...browseSettings }
+const savedLogin = { ...loginSettings }
 const stops: (() => unknown)[] = []
 afterEach(async () => {
   Object.assign(browseSettings, saved)
+  Object.assign(loginSettings, savedLogin)
   for (const stop of stops.splice(0).toReversed()) await stop()
 })
 
@@ -194,6 +198,7 @@ test("the viewer gets frames in CSS pixels, the page's state and its own tabs; i
     ],
     focus: { editable: false },
     editTaps: 0,
+    login: null,
     viewport: { width: 1280, height: 800 },
   })
   // An unchanged page is not sent again.
@@ -319,7 +324,87 @@ test("while a handoff waits the viewer keeps to its tab, cannot navigate, and en
   ])
 })
 
-test("a login inside another site's iframe is read there, and named by its own origin", async () => {
+test("a login is typed only in the tab, site and fields Alexandre saw, and its secrets go when control ends", async () => {
+  Object.assign(browseSettings, { controlledMs: 10, watchingMs: 10, stateMs: 0 })
+  Object.assign(loginSettings, { pollMs: 5, settleMs: 60, sentMs: 60_000 })
+  const fake = await relay()
+  fake.state.tabs = relayTabs()
+  const asks = {
+    url: "http://127.0.0.1:5191/",
+    title: "Entrar",
+    canGoBack: false,
+    canGoForward: false,
+    focus: { editable: false },
+    login: { fields: ["username", "password"], paths: { username: "#u", password: "#p" }, boxes: false },
+  }
+  fake.state.page = asks
+  const adapter = makeBrowseAdapter()
+  // Opened while the handoff already waits, as from its notification.
+  const entry = handoffEntry({ browse: A, targetID: "10" }, [10])
+  const viewer = watch(adapter, entry)
+  stops.push(() => viewer.stop())
+  const shown = () => viewer.states.at(-1)?.login
+  await viewer.until(() => !!shown())
+  // The viewer learns the site and what it asks for, never where the fields are.
+  expect(shown()).toEqual({ origin: "http://127.0.0.1:5191", fields: ["username", "password"] })
+  const event = {
+    type: "login",
+    id: "1",
+    target: "10",
+    origin: "http://127.0.0.1:5191",
+    username: "ana",
+    password: "Senha-Falsa-1",
+  } as const
+
+  // Another tab or site, a field the page no longer asks for, or one that is not the one found: nothing is typed.
+  expect(await adapter.input(entry, { ...event, target: "12" })).toBe("changed")
+  expect(await adapter.input(entry, { ...event, origin: "https://banco.example" })).toBe("changed")
+  expect(await adapter.input(entry, { ...event, code: "123456" })).toBe("changed")
+  fake.state.login.confirmed = false
+  expect(await adapter.input(entry, event)).toBe("changed")
+  fake.state.login.confirmed = true
+  // The page went to another site after the viewer last heard of it.
+  browseSettings.stateMs = 60_000
+  await Bun.sleep(30)
+  fake.state.page = { ...asks, url: "https://falso.example/" }
+  expect(await adapter.input(entry, event)).toBe("changed")
+  expect([...fake.named("fill"), ...fake.named("type")]).toEqual([])
+  fake.state.page = asks
+  browseSettings.stateMs = 0
+  await viewer.until(() => shown()?.origin === "http://127.0.0.1:5191")
+
+  expect(await adapter.input(entry, event)).toBe("filled")
+  expect(fake.named("fill").map((call) => call.arguments)).toEqual([
+    {
+      tab: 10,
+      fields: [
+        { ref: refOf("#u"), value: "ana" },
+        { ref: refOf("#p"), value: "Senha-Falsa-1" },
+      ],
+    },
+  ])
+  const sweeps = () => fake.named("eval").filter((call) => call.arguments.expression === sweepScript(true)).length
+  // Sent a moment ago: the page gets its time to move on; a password still there after it is emptied.
+  fake.state.login.left = 1
+  await adapter.input(entry, { type: "key", key: "Enter" })
+  const before = Date.now()
+  await adapter.released(entry)
+  expect([fake.state.login.left, sweeps()]).toEqual([0, 1])
+  expect(Date.now() - before).toBeGreaterThanOrEqual(50)
+  // Given back once more with nothing typed since: the page is left alone.
+  await adapter.released(entry)
+  expect(sweeps()).toBe(1)
+  // A password typed with the keyboard is emptied too.
+  fake.state.page = { ...asks, focus: { editable: true, field: "password" } }
+  await viewer.until(() => viewer.states.at(-1)?.focus.field === "password")
+  await adapter.input(entry, { type: "text", text: "Senha-Falsa-2" })
+  fake.state.login.left = 1
+  await adapter.released(entry)
+  expect(sweeps()).toBe(2)
+  expect(JSON.stringify(viewer.states)).not.toContain("Senha-Falsa")
+})
+
+test("a login inside another site's iframe is read and typed there, and named by its own origin", async () => {
   Object.assign(browseSettings, { controlledMs: 10, watchingMs: 10, stateMs: 0 })
   const fake = await relay()
   fake.state.tabs = relayTabs()
@@ -334,10 +419,16 @@ test("a login inside another site's iframe is read there, and named by its own o
   const entry = browseEntry({ browse: A, targetID: "10" }, [10])
   const viewer = watch(adapter, entry)
   stops.push(() => viewer.stop())
-  await viewer.until(() => viewer.states.at(-1)?.login !== undefined)
+  await viewer.until(() => !!viewer.states.at(-1)?.login)
   const origin = "https://login.banco.example"
   expect(viewer.states.at(-1)?.login).toEqual({ origin, embedded: true, fields: ["code"] })
   expect(viewer.states.at(-1)?.focus).toEqual({ editable: true, field: "one-time-code", origin })
+  expect(await adapter.input(entry, { type: "login", id: "1", target: "10", origin, code: "123456" })).toBe("filled")
+  // A code in boxes is typed from the first one on.
+  expect(fake.named("type").map((call) => call.arguments)).toEqual([
+    { tab: 10, ref: refOf("#frame >> frame >> #c"), text: "123456" },
+  ])
+  expect(fake.named("fill")).toEqual([])
 })
 
 /** The real broker and browse adapter over the fake relay, as the plugin registers sessions' browse calls. */
