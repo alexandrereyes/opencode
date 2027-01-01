@@ -1,7 +1,8 @@
 # Finishing a browse handoff from the apps
 
-Rev. 2026-12-04 (browse 0.3.0: the handoff and its Continue card are the plugin's, `browser-handoff.md`, "The plugin's
-own handoff"; nothing changes for the apps). Earlier: 2026-11-22 (browse 0.1.5: every agent sees every tab, so the
+Rev. 2027-01-01 (logins filled in with native fields, secrets cleared when control ends, passkey requests; section 3,
+"Logins" and "Passkeys"). Earlier: 2026-12-04 (browse 0.3.0: the handoff and its Continue card are the plugin's, `browser-handoff.md`, "The plugin's
+own handoff"; nothing changed for the apps), 2026-11-22 (browse 0.1.5: every agent sees every tab, so the
 plugin keeps which tabs are a session's; chosen tab ids), 2026-11-16 (browse 0.1.0: an OpenCode session's tabs instead of browse sessions, browse's tools instead
 of CDP), 2026-11-09 (the resource lasts while agents use the browser; the handoff happens on it), 2026-11-08 (calls
 without `session`), 2026-11-07. Contract between this plugin and the MyAgents apps for **finishing a browse handoff
@@ -198,6 +199,8 @@ What the server enforces, whatever the app shows:
 | The tab's allowlist                     | Navigations, his and the page's own, stay under the tab's allowlist (enforced by browse).                                                                            |
 | Relay token                             | Read from browse's data directory per request, only inside the plugin and the server's browse adapter; never logged, returned, put in `meta` or written to a new file.         |
 | Typed text                              | `text` inputs (passwords included) are never logged by the broker or the adapter; a failed `type` reports no relay message.                                             |
+| A login he confirmed                    | Rev. 2027-01-01: `login` inputs are typed only in the tab, the site and the fields he saw, checked again field by field (section "Logins"); values are never logged or answered. |
+| What he typed in secret                 | Rev. 2027-01-01: emptied from the page when his control ends, before any agent gets back in (section "Logins").                                                      |
 | The agents while he controls it         | The session's browse calls, any session's call on the resource's tabs, and shell commands on them are refused (section 0).                                           |
 | The agents while a handoff waits        | Rev. 2026-12-04: any session's browse call that would act on the handoff's tab is refused; reading it is allowed (`browser-handoff.md`, "The plugin's own handoff"). |
 
@@ -218,7 +221,8 @@ browse (0.1.0 to 0.1.5) has no screencast and no CDP for clients, so the viewer 
 - **State** (`meta`, the same `ChromeState`): address, title and history (`navigation.canGoBack`/`canGoForward`) and
   the focused field come from `eval` in browse's isolated world, every 2 s while streaming and after each input; the
   tab list is the relay's `tabs` narrowed to the resource's own (the broker tells the viewer when they change: a popup
-  joins, another session takes one). Field values are never read.
+  joins, another session takes one). Field values are never read. Rev. 2027-01-01: a field in an iframe is read in that
+  iframe, and `focus.origin` names its site when it is not the page's.
 - **Input**: a tap is `click { x, y }` in CSS pixels at the release point; a finger (or the Mac's mouse) that moves
   past 8 px scrolls the page with `scroll` (the opposite way, like a phone browser), or, when held 0.5 s before moving,
   `drag { from, to }` on release; the Mac's wheel is `scroll` with its deltas summed while one is in flight (browse
@@ -235,6 +239,61 @@ browse (0.1.0 to 0.1.5) has no screencast and no CDP for clients, so the viewer 
   and tabs").
 - Gone with CDP: the blocked-tap notice (a Chrome dialog over the tab); instead a capture the browser refuses (another
   extension's popup over the page) shows browse's reason as a `notice`, at most every 10 s.
+
+### Logins (rev. 2027-01-01)
+
+iOS and macOS offer saved passwords (🔑) and the code from a message only to real fields, never to a picture of a page,
+and into a hidden field the choice does not even arrive. So the server says what login the page asks for and the app
+shows native fields for it; what Alexandre confirms comes back in one input.
+
+- **`meta.login`**: `{ origin, embedded?, fields }` or `null`, always present from this revision on (viewers merge each
+  `meta` over the last, so a login that is over must be said). `fields` has `username`, `password` and `code`, what this
+  screen asks for; `origin` is the site that receives them, an iframe's own when the focus is in one (`embedded: true`
+  when it is not the page's). Never a value or a selector.
+- **What counts as a login.** Sites mark their fields badly (Mercado Livre's has only `name="identifier"`), and a search,
+  a newsletter, a new account, a coupon or a card's security code must not look like one. A password needs to be the
+  form's only one; a lone name field needs both an identity-like name and a page, form or dialog about signing in, and no
+  other password on the page; a code needs its name and its size. Without the focus in it, a login counts only on a page
+  or dialog about signing in, so a news site's header does not open the card. When in doubt there is no login, and the
+  plain keyboard is there as before. Real markup for each rule is in the tests: add the site that fails there.
+- **`login` input**: `{ type: "login", id, target, origin, username?, password?, code? }`, `target` and `origin` being the
+  tab and site on the screen he confirmed. Values are single lines without control characters, so they cannot press a
+  key. The server finds the fields again, holds each one by a browse ref (which dies with its page), compares it with the
+  one found, and types with browse's `fill`, at human pace like the rest. It sends nothing: Enter or the page's button is
+  his. The viewer in control gets `{ type: "login", id, result }`: `filled`, `changed` (the page moved on, nothing typed)
+  or `failed` (it may be partly typed, he should look).
+- **Clearing.** When his control ends for any reason (given back, 2 minutes idle, the handoff's end) the server empties
+  the password and code fields that received something from him, by the card or the keyboard, as if he had deleted the
+  text; the user name stays. If he clicked or pressed Enter a moment before, the page gets up to 5 s to move on first, so
+  a login on its way is not cut. Agents stay locked out meanwhile, and the handoff's call answers only after. A password
+  Chrome filled in by itself is not his typing and stays.
+- **Limits.** While he holds control nothing stops the page itself from reading what is typed in it, as in any browser. A
+  server that dies with a password still in the page does not empty it. In browse's isolated world the agent's `eval`
+  could read a field only after control ends, when it is already empty.
+
+### Passkeys (rev. 2027-01-01)
+
+A passkey lives in the Mac's Secure Enclave or in iCloud Keychain and Chrome asks for it in a dialog of its own, which
+is not in the page: from the app the site just hangs. Apple gives no way to answer it from the iPhone for a page that
+runs on the Mac. What can be done is to see the request, tell him, and say no, so the site offers its other ways in.
+
+- **The companion extension** (`extension/`, loaded by hand in the Chrome browse uses: `chrome://extensions`, Modo do
+  desenvolvedor, Carregar sem compactação). Only an extension can hear those requests (`webAuthenticationProxy`). It
+  connects to this server on loopback, which accepts only its fixed ID as the origin. Without it everything else works
+  and `meta.passkey` stays `null`. A server on another port needs it in the extension's `config.json`.
+- **`meta.passkey`**: `{ id, origin, kind: "get" | "create" }` or `null`. The answer is the input `{ type: "passkey", id,
+  action }`: `decline` gives the page what a person's "no" gives; `approve` does the same, turns the extension off for
+  this control and brings the tab to the front of the Mac's Chrome, where the site has to be asked again.
+- **Why it is off almost always.** Chrome's proxy covers the whole profile, does not name the tab, and never returns a
+  request to Chrome: one it took can only be answered or refused. So it is on only while he controls a tab from the app
+  (from his first touch, under a lease the server renews) and nobody is using that Chrome at the Mac (no focused window, or
+  the Mac idle or locked). It goes off when control ends, the connection drops or the lease runs out.
+- **Whose request.** It is shown only if its site is open in the controlled tab (the page or an iframe) and, when another
+  tab has the same site open, only right after a touch. Any other is refused once and the extension goes off for the rest
+  of that control, so trying again reaches Chrome.
+- **Limits.** That one refusal is the price of an API without a tab. A request made before control is already in Chrome's
+  dialog: reload the page (or answer at the Mac). While the proxy is on, sites that offer passkeys inside the user name's
+  suggestions do not show them.
 
 ## 4. On the Mac: the stage and "Abrir no Chrome"
 
@@ -279,6 +338,11 @@ plugin's registry still has it waiting), `unsupported` for any other resource, `
 it needs no control ticket.
 
 ## 5. Compatibility
+
+- **Rev. 2027-01-01** (logins and passkeys). An older app ignores `meta.login` and `meta.passkey` and keeps the keyboard it
+  had, now with the right kind for the fields the server recognizes; the clearing applies to it too. An app of this
+  revision with an older server gets neither field and shows the keyboard as before: it sends `login` and `passkey` only
+  in answer to them.
 
 - **Old app, new server**: unknown fields are ignored. The resource appears in the family's resource list like any
   Chrome resource; opening it works, and the navigation controls it still shows are refused by the broker

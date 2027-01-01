@@ -142,7 +142,7 @@ Text messages server → client: `features { ack, auth, profiles }` (first),
 `stats { hub, capture?, frames, bytes, replaced, dropped, inFlight? }` (every 2 s), `notice { message }` (an adapter's
 diagnosis, shown discreetly), `pong { t, hub }`, `error { message }`, `end { reason }`. `error` messages include
 `not_in_control`, `unsupported`, `input_failed` (an input could not be applied; the event is never echoed),
-`input_overflow` and `invalid_ticket`; a failing stream ends with `error` carrying the adapter's message.
+`input_overflow` and `invalid_ticket`; `login { id, result: filled|changed|failed }` answers a `login` input; a failing stream ends with `error` carrying the adapter's message.
 
 `meta.rotation` is reserved for the clockwise turn the viewer must still apply to show frames upright (the iOS
 Simulator streams its portrait framebuffer); the viewer maps touches back through it. A device orientation that is
@@ -157,7 +157,9 @@ Text messages client → server: `ping { t }`, `input { events }` (≤ 64 events
 frame (0…1, top left): `touch { phase: began|moved|ended|cancelled, x, y, pointer? }`, `scroll { x, y, dx, dy }`
 (fractions of the frame), `key { key, modifiers? }` (DOM key names), `text { text }` (never logged),
 `button { button: home|back|recents|lock|volume-up|volume-down|rotate-left|rotate-right|app-switcher }`,
-`navigate { action: url|back|forward|reload|tab, url?, target? }` (`tab` follows the browser tab `target`). Without control the answer is
+`navigate { action: url|back|forward|reload|tab, url?, target? }` (`tab` follows the browser tab `target`), and for the
+browser's `meta.login` and `meta.passkey`, `login { id, target, origin, username?, password?, code? }` (never logged) and
+`passkey { id, action: decline|approve }`. Without control the answer is
 `error not_in_control`; a device that takes no input gives `error unsupported`.
 
 ## Delivery and flow control
@@ -206,7 +208,8 @@ tabs the session's calls named or opened, and their popups. Liveness is one tab 
 the control and the machine. The contract and its trade-offs are in [browse-handoff-remoto.md](browse-handoff-remoto.md).
 
 Its `meta` in the stream, replaced whole on every change: `{ url, title, canGoBack, canGoForward, targetID, tabs:
-[{ id, title, url }], focus: { editable, field? }, editTaps, viewport? }`. `focus.field` is one of `text multiline
+[{ id, title, url }], focus: { editable, field?, origin? }, editTaps, login, passkey, viewport? }` (`login` and
+`passkey`, or `null`: [browse-handoff-remoto.md](browse-handoff-remoto.md), "Logins" and "Passkeys"). `focus.field` is one of `text multiline
 password email username url tel number search one-time-code`; values are never read. `editTaps` counts taps that land on
 an editable field, so a viewer reopens its keyboard on the field that already had focus.
 
