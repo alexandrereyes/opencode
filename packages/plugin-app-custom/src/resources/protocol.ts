@@ -84,7 +84,8 @@ export type Profile = typeof Profile.Type
  * the way to it and holds back only the newest one. `profile` asks for a stream quality. `auth` swaps the socket's
  * ticket in place (a control ticket after taking control), so the stream is not torn down. Clients send these only
  * after the server's `features` lists them. `seq` numbers an `input` so the server can say which frame shows it
- * (`echo`).
+ * (`echo`). `keyframe` asks for the video again from a frame that stands by itself, when the client could not decode it;
+ * clients send it only on an `h264` stream, which they get by opening `/stream` with `formats=h264`.
  */
 export const ClientMessage = Schema.Union([
   Schema.Struct({ type: Schema.Literal("ping"), t: Schema.Number }),
@@ -95,6 +96,7 @@ export const ClientMessage = Schema.Union([
   }),
   Schema.Struct({ type: Schema.Literal("ack"), n: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) }),
   Schema.Struct({ type: Schema.Literal("profile"), value: Profile }),
+  Schema.Struct({ type: Schema.Literal("keyframe") }),
   Schema.Struct({ type: Schema.Literal("auth"), ticket: Schema.String.check(Schema.isMaxLength(2_000)) }),
 ])
 export type ClientMessage = typeof ClientMessage.Type
@@ -110,12 +112,17 @@ export interface Hello {
   readonly height: number
   /** Points per pixel hint for the viewer (for example 1/3 for a 3x simulator). */
   readonly scale?: number
-  /** H.264 only: codec configuration, base64 (avcC or Annex-B SPS/PPS), when the adapter knows it up front. */
+  /** H.264 only: the decoder configuration (avcC), base64. Each frame is one access unit of length-prefixed NAL units. */
   readonly codec?: string
 }
 
-/** Unacknowledged frames the server lets travel to an acknowledging viewer. */
+/** Unacknowledged pictures the server lets travel to an acknowledging viewer. */
 export const maxFramesInFlight = 3
+/**
+ * The same for H.264: a third of a second or so. Its frames are small and none can be skipped, so the limit only has to
+ * tell a slow network from the round trip of the acknowledgement.
+ */
+export const maxVideoFramesInFlight = 12
 
 /**
  * Server → client text messages on `/stream`. Binary messages are frames (see `encodeFrame`). `features` comes first and

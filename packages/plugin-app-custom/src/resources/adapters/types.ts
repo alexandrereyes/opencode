@@ -79,6 +79,15 @@ export interface StreamSink {
   profile?(): Profile
   /** Calls `listener` whenever `profile()` changes, for streams that nothing asks per frame. One listener. */
   onProfile?(listener: (profile: Profile) => void): void
+  /** `h264` while every viewer can show it; a source without video goes on with pictures. */
+  format?(): "jpeg" | "h264"
+  /** Calls `listener` whenever `format()` changes. One listener. */
+  onFormat?(listener: (format: "jpeg" | "h264") => void): void
+  /**
+   * Calls `listener` when a viewer needs a video frame that stands by itself: it joined, could not decode, or (`behind`)
+   * lost frames its network had no room for. One listener.
+   */
+  onKeyframe?(listener: (behind: boolean) => void): void
   /** Shows the viewers a short, discreet message. Never secrets. */
   notice?(message: string): void
   /**

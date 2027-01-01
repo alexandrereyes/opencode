@@ -89,7 +89,7 @@ runs the device. Tickets are signed with a secret made at each start of the serv
 | Route                                     |                                                             |
 | ----------------------------------------- | ----------------------------------------------------------- |
 | `GET /resources/<id>/snapshot[?maxWidth]` | Current screen (`image/jpeg` or `image/png`)                |
-| `GET /resources/<id>/stream` (WebSocket)  | Live stream and, with a control ticket, input               |
+| `GET /resources/<id>/stream[?formats]` (WebSocket) | Live stream and, with a control ticket, input; `formats=h264,jpeg` says the viewer shows video too |
 | `GET /resources/<id>/stream` (plain HTTP) | MJPEG (`multipart/x-mixed-replace`) when the stream is JPEG |
 | `POST /resources/<id>/input`              | `{ events: Input[] }` with a control ticket                 |
 
@@ -108,16 +108,18 @@ is left to look at again) and its `rig view` is killed.
 
 `rig view <allocation id>` gives one device's screen and input over stdin and stdout, whatever machine runs it. The
 server starts it when someone first looks or touches, keeps one per device for every viewer, and lets it go 90 s after
-the last use: an iOS stream takes about 5 s to start again. It must not run as Bun itself, so `BUN_BE_BUN` is removed.
+the last use: an iOS stream takes about 2 s to start again. It must not run as Bun itself, so `BUN_BE_BUN` is removed.
 
 Both directions carry messages of `[u8 kind][u32 big-endian length][payload]`. Kind `0x02`, only from the rig, is one
 frame exactly as viewers receive it (below, "Binary messages"). Kind `0x01` is JSON:
 
 | Server → rig                                         |                                                                                                |
 | ---------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
-| `{ type: "start", profile }`                         | Stream. May come again on the same process, which then only goes on: the server replays the last `hello`, `meta` and frame |
-| `{ type: "ack", n }`                                 | Frames taken since the process started. At most 3 may be on the way, so with nobody watching the capture pauses |
+| `{ type: "start", profile, format }`                  | Stream. May come again on the same process, which then only goes on: the server replays the last `hello`, `meta` and frame      |
+| `{ type: "ack", n }`                                  | Frames taken since the process started. At most 3 may be on the way, so with nobody watching the capture pauses; 12 of video    |
 | `{ type: "profile", value: "standard" \| "economy" }` | The quality wanted from now on                                                                 |
+| `{ type: "format", value: "jpeg" \| "h264" }`         | What every viewer can show from now on. A device without video, and an older rig, go on with pictures                           |
+| `{ type: "keyframe", behind? }`                       | A video frame that stands by itself is needed; `behind`: a viewer's network did not keep up, so the rate also falls for a while |
 | `{ type: "snapshot", id, maxWidth? }`                | One picture, also without a stream; answered with the same `id`                                |
 | `{ type: "input", id, event }`                       | One input of the stream protocol; up to 8 without an answer, to be applied in the order they come |
 | `{ type: "stop" }`                                   | End the process; so do the end of its stdin and SIGTERM. It has 10 s to clean up before SIGKILL |
@@ -154,7 +156,8 @@ ms; the receipt time when the source gives none), payload (one JPEG/PNG image or
 unit). A new viewer gets `features`, `control`, the cached `hello`, the latest `meta` and the last keyframe at once.
 
 Text messages client → server: `ping { t }`, `input { events, seq? }` (≤ 64 events) and, only when `features` lists them,
-`ack { n }`, `profile { value: "standard"|"economy" }` and `auth { ticket }`. Input coordinates are normalized to the
+`ack { n }`, `profile { value: "standard"|"economy" }` and `auth { ticket }`; on an `h264` stream also `keyframe`, when a
+frame could not be decoded. Input coordinates are normalized to the
 frame (0…1, top left): `touch { phase: began|moved|ended|cancelled, x, y, pointer? }`, `scroll { x, y, dx, dy }`
 (fractions of the frame), `key { key, modifiers? }` (DOM key names), `text { text }` (never logged),
 `button { button: home|back|recents|lock|volume-up|volume-down|rotate-left|rotate-right|app-switcher }`,
@@ -172,7 +175,12 @@ Each viewer is served on its own, so a slow viewer never holds back a fast one s
 - **Newest frame wins.** An image frame that does not fit replaces the viewer's single held-back frame, sent as soon
   as the viewer acknowledges, drains (WebSocket `drain`, MJPEG `pull`) or after a 30 ms retry. The last frame of a
   burst therefore always arrives, which matters for sources that only send changes. H.264 cannot skip: a delta that
-  does not fit (2 MiB budget) is dropped and the viewer waits for the next keyframe.
+  does not fit (2 MiB budget, 12 frames unacknowledged) is dropped, and once the viewer has room again the source is
+  asked for a keyframe.
+- **Video.** An iOS simulator moving at 30 frames per second costs 40 Mbit/s in pictures and 4 in H.264, so video is used
+  whenever every viewer of the device says it can show it (`formats`). One that cannot, such as a thumbnail, which skips
+  frames, turns the stream to pictures for all while it watches: one capture serves everybody. `hello.codec` is the
+  decoder's configuration (avcC) and a frame is one access unit. The emulators' and the browser's captures are pictures.
 - **The source follows.** The browser is captured, and the rig told how many frames were taken, only when some viewer
   can take another, so a slow link slows the capture down instead of piling up frames nobody receives.
 - **Profiles.** `profile` asks for `standard` or `economy`; the stream follows the most demanding viewer. The iPhone asks
@@ -277,8 +285,8 @@ upright in `ResourceFrameView` and maps touches back to the unrotated frame (`Op
 `ResourceKeyboard` forwards the iPhone keyboard as `text`/`key` inputs, with a content type (Chrome uses
 `.password` for password autofill: kinds set `model.keyboardStyle`, a `ResourceKeyboardStyle` of content type,
 keyboard type, secure entry and Return key). Frames decode one at a time and the newest waiting frame always follows,
-so the last frame of a burst is never lost. Kinds that stream H.264 set `model.rawFrames` and pass their own
-`surface`.
+so the last frame of a burst is never lost. Video frames are all decoded, in order, and only the newest is shown. One that
+cannot be decoded asks for a keyframe; after three in a row the viewer opens the stream again in pictures.
 
 `ResourceViewerModel` owns the connection. Each socket has a generation; late messages and decodes from an older one
 are dropped. The stream counts as live (`connected`) only after a frame or pong on the current socket; a ping goes
@@ -290,5 +298,5 @@ takes control with `auth` on the open socket instead of reconnecting; giving con
 the viewer (`finish()`) gives control back without reopening anything; the app going to the background suspends the
 stream and coming back reconnects at once. The status pill shows how old the picture was when it reached the screen
 (capture → on screen, clock-corrected) while frames flow, otherwise the round trip; a long press lists the
-measurements (frame age, capture → device, capture → server, decode, round trip, frames and KB per second, quality, held
+measurements (touch → screen, the first frame, frame age, capture → device, capture → server, decode, round trip, frames and KB per second, quality, held
 back and dropped frames). Source `notice`s and stream errors appear briefly above the bottom controls.

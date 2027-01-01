@@ -193,6 +193,66 @@ describe("frame delivery", () => {
   })
 })
 
+test("video reaches a viewer only from a keyframe on, and only while every viewer can show it", async () => {
+  const hub = await serve()
+  const first = client(`${hub.url("view")}&formats=h264,jpeg`, { acknowledge: true })
+  await first.opened
+  await first.until(() => hub.sinks.length === 1)
+  const sink = hub.sinks[0]!
+  const asked: unknown[] = []
+  sink.onFormat?.((format) => asked.push(format))
+  sink.onKeyframe?.((behind) => asked.push({ behind }))
+  expect(sink.format?.()).toBe("h264")
+  sink.hello({ format: "h264", width: 2, height: 2, codec: "" })
+  const unit = (index: number, keyframe = false) => sink.frame(payload(index), { keyframe })
+  unit(1, true)
+  unit(2)
+  await first.until(() => first.frames.length === 2)
+  first.ack()
+
+  // Joining later: the last keyframe is old, and what follows it builds on frames this viewer never got.
+  const second = client(`${hub.url("view")}&formats=h264`, { acknowledge: true })
+  await second.opened
+  await second.until(() => second.texts.some((text) => text.type === "hello"))
+  expect(asked.splice(0)).toEqual([{ behind: false }])
+  unit(3)
+  unit(4, true)
+  unit(5)
+  await second.until(() => second.frames.length === 2)
+  expect(second.frames.map(number)).toEqual([4, 5])
+
+  // A network that takes no more: nothing is skipped in the middle; it starts over once what was on the way arrived.
+  first.ack()
+  await Bun.sleep(20)
+  Array.from({ length: 20 }, (_, index) => unit(6 + index))
+  await first.until(() => first.frames.length === 5 + 12)
+  await Bun.sleep(50)
+  expect(asked).toEqual([])
+  first.ack()
+  second.ack()
+  await first.until(() => asked.length > 0)
+  expect(asked.splice(0)).toContainEqual({ behind: true })
+  unit(30)
+  unit(31, true)
+  await first.until(() => number(first.frames.at(-1)!) === 31)
+  expect(first.frames.map(number).slice(-2)).toEqual([17, 31])
+
+  // An older app: pictures for everyone while it watches, and none of the video for it.
+  const old = client(hub.url("view"))
+  await old.opened
+  await old.until(() => asked.includes("jpeg"))
+  unit(32)
+  sink.hello({ format: "jpeg", width: 2, height: 2 })
+  unit(33)
+  await old.until(() => old.frames.length > 0)
+  expect(old.frames.map(number)).toEqual([33])
+  expect(old.texts.filter((text) => text.type === "hello").map((text) => text.format)).toEqual(["jpeg"])
+  old.ws.close()
+  await first.until(() => asked.includes("h264"))
+  first.ws.close()
+  second.ws.close()
+})
+
 test("the frame that shows an input is told apart from the ones captured before it", async () => {
   const hub = await serve()
   await hub.broker.control(hub.resource.id, "take")

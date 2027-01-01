@@ -114,7 +114,12 @@ const decodeInputs = Schema.decodeUnknownOption(
   Schema.Struct({ events: Schema.Array(ResourceProtocol.Input).check(Schema.isMaxLength(64)) }),
 )
 
-type SocketData = { readonly id: string; readonly capability: Resources.Capability; readonly lock?: string }
+type SocketData = {
+  readonly id: string
+  readonly capability: Resources.Capability
+  readonly lock?: string
+  readonly video: boolean
+}
 
 type Frame = {
   readonly encoded: Uint8Array
@@ -133,7 +138,12 @@ interface Viewer {
   lock?: string
   capability: Resources.Capability
   live?: Live
+  /** It can show H.264 (`formats=h264`). */
+  readonly video: boolean
+  /** Video frames mean nothing to it until the next keyframe. */
   waitingKeyframe: boolean
+  /** It lost video its network had no room for. */
+  behind?: boolean
   /** Newest image frame that did not fit yet; sent as soon as the viewer catches up, replaced by newer ones. */
   pending?: Frame
   retry?: ReturnType<typeof setTimeout>
@@ -167,6 +177,10 @@ interface Live {
   /** The profile the stream was last asked for, and who wants to hear of another (`StreamSink.onProfile`). */
   profile: ResourceProtocol.Profile
   profiled?: (profile: ResourceProtocol.Profile) => void
+  /** The same for `StreamSink.format`, and who gives keyframes. */
+  format: "jpeg" | "h264"
+  formatted?: (format: "jpeg" | "h264") => void
+  keyframed?: (behind: boolean) => void
   /** Nobody watching holds the stream back (`Adapter.paced`). */
   readonly paced: boolean
   linger?: ReturnType<typeof setTimeout>
@@ -721,6 +735,15 @@ export function createBroker(options: BrokerOptions) {
     live.profiled?.(profile)
   }
 
+  /** Video only while every viewer can show it; while nobody watches it stays as it was. */
+  const reformat = (live: Live) => {
+    if (live.viewers.size === 0) return
+    const format = [...live.viewers].every((viewer) => viewer.video) ? "h264" : "jpeg"
+    if (format === live.format) return
+    live.format = format
+    live.formatted?.(format)
+  }
+
   const subscribe = (id: string, viewer: Viewer) => {
     const entry = entries.get(id)
     if (!entry) return viewer.close()
@@ -738,6 +761,7 @@ export function createBroker(options: BrokerOptions) {
       applied: 0,
       waiters: new Set(),
       profile: viewer.profile,
+      format: viewer.video ? "h264" : "jpeg",
       paced: adapter.paced ?? false,
     }
     clearTimeout(live.linger)
@@ -745,11 +769,15 @@ export function createBroker(options: BrokerOptions) {
     live.viewers.add(viewer)
     viewer.live = live
     viewer.text(controlMessage(id, viewer))
-    if (live.hello) viewer.text(live.hello)
+    const filming = live.hello?.format === "h264"
+    if (live.hello && (viewer.video || !filming)) viewer.text(live.hello)
     if (live.meta) viewer.text({ type: "meta", value: live.meta })
-    if (live.keyframe) offer(viewer, live.keyframe, live.hello?.format === "h264")
+    // The frames since the last keyframe are gone, so what comes next means nothing on top of it.
+    if (live.keyframe && !filming) offer(viewer, live.keyframe, false)
     if (existing) {
       reprofile(live)
+      reformat(live)
+      if (filming && live.format === "h264") live.keyframed?.(false)
       return wake(live)
     }
     lives.set(id, live)
@@ -765,7 +793,8 @@ export function createBroker(options: BrokerOptions) {
         live.keyframe = undefined
         live.viewers.forEach((item) => {
           item.pending = undefined
-          item.text({ type: "hello", ...hello })
+          item.waitingKeyframe = true
+          if (item.video || hello.format !== "h264") item.text({ type: "hello", ...hello })
         })
       },
       frame: (payload, options = {}) => {
@@ -787,6 +816,13 @@ export function createBroker(options: BrokerOptions) {
       profile: () => live.profile,
       onProfile: (listener) => {
         live.profiled = listener
+      },
+      format: () => live.format,
+      onFormat: (listener) => {
+        live.formatted = listener
+      },
+      onKeyframe: (listener) => {
+        live.keyframed = listener
       },
       ready: () => anyReady(live),
       whenReady: (signal) =>
@@ -850,7 +886,9 @@ export function createBroker(options: BrokerOptions) {
   /** Whether `viewer` can take another frame now: within its byte budget and, if it acknowledges, its frames in flight. */
   const ready = (viewer: Viewer, video: boolean) =>
     viewer.buffered() <= (video ? maxBufferedVideo : maxBufferedImages) &&
-    (viewer.acked === undefined || viewer.sent - viewer.acked < ResourceProtocol.maxFramesInFlight)
+    (viewer.acked === undefined ||
+      viewer.sent - viewer.acked <
+        (video ? ResourceProtocol.maxVideoFramesInFlight : ResourceProtocol.maxFramesInFlight))
 
   /** Some viewer could take a new frame right now (adapters that capture on demand pace themselves by this). */
   const anyReady = (live: Live) =>
@@ -876,10 +914,11 @@ export function createBroker(options: BrokerOptions) {
 
   /**
    * Delivers one frame to one viewer, so a slow viewer never holds back a fast one. Images that do not fit replace
-   * the viewer's held-back frame, sent by `flush` when it catches up. H.264 deltas that do not fit are dropped and the
-   * viewer waits for the next keyframe.
+   * the viewer's held-back frame, sent by `flush` when it catches up. H.264 deltas that do not fit are dropped and, once
+   * it has caught up, `flush` asks for a keyframe.
    */
   const offer = (viewer: Viewer, frame: Frame, video: boolean) => {
+    if (video && !viewer.video) return
     if (viewer.waitingKeyframe && !frame.keyframe) return void viewer.stats.dropped++
     if (ready(viewer, video)) {
       if (viewer.pending) viewer.stats.replaced++
@@ -888,8 +927,9 @@ export function createBroker(options: BrokerOptions) {
     }
     if (video) {
       viewer.waitingKeyframe = true
+      viewer.behind = true
       viewer.stats.dropped++
-      return
+      return schedule(viewer)
     }
     if (viewer.pending) viewer.stats.replaced++
     viewer.pending = frame
@@ -898,6 +938,12 @@ export function createBroker(options: BrokerOptions) {
 
   /** Sends the held-back frame once the viewer has room; called on drain, acknowledgement and a short retry. */
   const flush = (viewer: Viewer) => {
+    if (viewer.behind) {
+      // Room for pictures means nearly everything on the way has arrived.
+      if (!ready(viewer, false)) return schedule(viewer)
+      viewer.behind = false
+      viewer.live?.keyframed?.(true)
+    }
     const frame = viewer.pending
     if (frame && !ready(viewer, false)) return schedule(viewer)
     if (frame) {
@@ -929,6 +975,7 @@ export function createBroker(options: BrokerOptions) {
     live.viewers.delete(viewer)
     if (live.viewers.size > 0) {
       reprofile(live)
+      reformat(live)
       return wake(live)
     }
     const entry = entries.get(id)
@@ -1030,7 +1077,12 @@ export function createBroker(options: BrokerOptions) {
     if (!entries.has(id)) return status(404)
     if (action === "snapshot" && request.method === "GET") return image(id, url)
     if (action === "stream" && request.method === "GET") {
-      const data: SocketData = { id, capability: claims.c, ...(claims.l ? { lock: claims.l } : {}) }
+      const data: SocketData = {
+        id,
+        capability: claims.c,
+        ...(claims.l ? { lock: claims.l } : {}),
+        video: url.searchParams.get("formats")?.split(",").includes("h264") ?? false,
+      }
       if (server.upgrade(request, { data })) return undefined
       return mjpeg(id, data)
     }
@@ -1055,6 +1107,7 @@ export function createBroker(options: BrokerOptions) {
         start(controller) {
           viewer = {
             capability: data.capability,
+            video: false,
             waitingKeyframe: false,
             sent: 0,
             profile: "standard",
@@ -1110,6 +1163,7 @@ export function createBroker(options: BrokerOptions) {
       const viewer: Viewer = {
         capability: socket.data.capability,
         ...(socket.data.lock ? { lock: socket.data.lock } : {}),
+        video: socket.data.video,
         waitingKeyframe: true,
         sent: 0,
         profile: "standard",
@@ -1144,6 +1198,10 @@ export function createBroker(options: BrokerOptions) {
       if (parsed.value.type === "profile") {
         viewer.profile = parsed.value.value
         return viewer.live && reprofile(viewer.live)
+      }
+      if (parsed.value.type === "keyframe") {
+        viewer.waitingKeyframe = true
+        return viewer.live?.keyframed?.(false)
       }
       if (parsed.value.type === "auth") {
         // Taking control upgrades this socket instead of opening another, so the stream keeps running.

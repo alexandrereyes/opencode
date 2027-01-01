@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { Option, Schema } from "effect"
-import { FrameFormat, type Input, type Profile } from "../protocol.js"
+import { FrameFormat, type Input } from "../protocol.js"
 import { rigPrefix } from "../rig.js"
 import type { Adapter, Entry, Image, StreamSink } from "./types.js"
 
@@ -245,7 +245,9 @@ function open(command: string, allocation: string, ended: () => void) {
       case "input_ack": {
         const waiter = inputs.get(message.id)
         // The rig's reason could repeat what was typed: it goes no further.
-        return message.error === undefined ? waiter?.resolve(message.at) : waiter?.reject(new Error("rig view input failed"))
+        return message.error === undefined
+          ? waiter?.resolve(message.at)
+          : waiter?.reject(new Error("rig view input failed"))
       }
     }
   }
@@ -346,10 +348,13 @@ function open(command: string, allocation: string, ended: () => void) {
           target.hello(rest)
         }
         if (meta) target.meta(meta)
-        if (last) target.encoded?.(last)
-        const profile = (value: Profile) => send({ type: "profile", value })
-        target.onProfile?.(profile)
-        send({ type: "start", profile: target.profile?.() ?? "standard" })
+        const filming = hello?.format === "h264"
+        if (last && !filming) target.encoded?.(last)
+        target.onProfile?.((value) => send({ type: "profile", value }))
+        target.onFormat?.((value) => send({ type: "format", value }))
+        target.onKeyframe?.((behind) => send({ type: "keyframe", behind }))
+        send({ type: "start", profile: target.profile?.() ?? "standard", format: target.format?.() ?? "jpeg" })
+        if (filming) send({ type: "keyframe" })
         send({ type: "ack", n: received })
         const aborted = Promise.withResolvers<void>()
         signal.addEventListener("abort", () => aborted.resolve(), { once: true })
