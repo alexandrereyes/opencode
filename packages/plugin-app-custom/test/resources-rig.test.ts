@@ -6,6 +6,7 @@ import os from "node:os"
 import path from "node:path"
 import { makeRigAdapter, viewSettings } from "../src/resources/adapters/rig-view"
 import { createBroker, type BrokerEvent, type ResourceBroker } from "../src/resources/broker"
+import { directSettings, type RemoteControl } from "../src/resources/hub/remote"
 import { registerResources } from "../src/resources/index"
 import { ResourceProtocol } from "../src/resources/protocol"
 import { project, rigEnabled, rigSettings, rigSource, type RigDevice, type RigSource } from "../src/resources/rig"
@@ -13,12 +14,13 @@ import { Resources } from "../src/resources/rpc"
 
 /** The rig's devices as resources (`docs/resources.md`, "Rig"), over its published status and a fake `rig view`. */
 
-const saved = { view: { ...viewSettings }, rig: { ...rigSettings } }
+const saved = { view: { ...viewSettings }, rig: { ...rigSettings }, direct: { ...directSettings } }
 const stops: (() => unknown)[] = []
 afterEach(async () => {
   for (const stop of stops.splice(0).toReversed()) await stop()
   Object.assign(viewSettings, saved.view)
   Object.assign(rigSettings, saved.rig)
+  Object.assign(directSettings, saved.direct)
 })
 
 async function until(condition: () => boolean, what = "condition") {
@@ -171,8 +173,8 @@ async function temporary() {
   return directory
 }
 
-/** The broker over a list of devices the test sets, with the fake `rig view`. */
-async function serve(list: RigDevice[]) {
+/** The broker over a list of devices the test sets, with the fake `rig view`; `control`: as the direct path to them. */
+async function serve(list: RigDevice[], control?: RemoteControl) {
   const directory = await temporary()
   const log = path.join(directory, "log")
   await Bun.write(log, "")
@@ -193,7 +195,11 @@ async function serve(list: RigDevice[]) {
     },
   }
   const adapter = makeRigAdapter({ command: () => path.join(import.meta.dir, "fixture/fake-rig.ts") })
-  const broker = createBroker({ browse: noBrowser, rig: { source, adapter }, machine: async () => undefined })
+  const broker = createBroker({
+    browse: noBrowser,
+    ...(control ? { direct: { source, adapter, control } } : { rig: { source, adapter } }),
+    machine: async () => undefined,
+  })
   stops.push(() => {
     broker.close()
     adapter.close()
@@ -222,9 +228,12 @@ const noBrowser = {
 }
 
 function viewer(broker: ResourceBroker, id: string, capability: "view" | "control" = "view") {
-  const ticket = broker.ticket(id, capability)
+  return connect(broker.ticket(id, capability))
+}
+
+function connect(ticket: Resources.Ticket, query = "") {
   const ws = new WebSocket(
-    `ws://127.0.0.1:${ticket.loopbackPort}${ticket.path}/stream?ticket=${encodeURIComponent(ticket.ticket)}`,
+    `ws://127.0.0.1:${ticket.loopbackPort}${ticket.path}/stream?ticket=${encodeURIComponent(ticket.ticket)}${query}`,
   )
   ws.binaryType = "arraybuffer"
   const frames: number[] = []
@@ -350,7 +359,13 @@ test("Alexandre controls a reserved device; what he types never reaches a log; a
   await until(() => control.texts.some((text) => text.type === "error"))
   expect(control.texts).toContainEqual({ type: "error", message: "input_failed" })
   // A device far away gets the next input before it has answered the one before.
-  control.send({ type: "input", events: [{ type: "text", text: "longe" }, { type: "key", key: "Tab" }] })
+  control.send({
+    type: "input",
+    events: [
+      { type: "text", text: "longe" },
+      { type: "key", key: "Tab" },
+    ],
+  })
   await until(() => lines().filter((line) => line.type === "input").length === 5, "the input sent without waiting")
   expect(log).not.toEqual([])
   expect(log.join()).not.toContain("falha")
@@ -390,6 +405,72 @@ test("a rig view that fails says why to who waits, and a booting device has no s
   await watching.closed
   expect(watching.texts.at(-1)).toEqual({ type: "error", message: "aparelho fora do ar" })
   await expect(broker.snapshot("rig:r-and")).rejects.toMatchObject({ reason: "gone" })
+})
+
+test("the direct path shows only this machine's devices, to who has them from the hub, and controls them only while the hub says so", async () => {
+  Object.assign(directSettings, { checkMs: 20, renewMs: 0 })
+  const all = status([allocation.ios, allocation.android])
+  expect(project({ ...all, aqui: { nome: "mac" } }, Date.now(), true).map((item) => item.id)).toEqual(["rig:r-ios"])
+  expect(project(all, Date.now(), true)).toEqual([])
+
+  const hub = { since: undefined as number | undefined, renewed: 0, fails: false }
+  const ask = async () => {
+    if (hub.fails) throw new Error("unreachable")
+    return hub.since
+  }
+  const { broker, lines, draw } = await serve(devices(allocation.ios), {
+    since: ask,
+    renew: () => {
+      hub.renewed++
+      return ask()
+    },
+  })
+  const events: BrokerEvent[] = []
+  broker.listen((event) => events.push(event))
+  const id = "rig:r-ios"
+  const { call, list } = await plugin(broker)
+  expect(await list()).toEqual([])
+  for (const method of ["get", "ticket", "snapshot", "dismiss"])
+    expect(await call(method, { id })).toMatchObject({ error: { reason: "not_found" } })
+  expect(await call("control", { id, action: "take" })).toMatchObject({ error: { reason: "not_found" } })
+  const direct = async (action: string) => (await call("direct", { id, action })) as { ticket?: Resources.Ticket }
+
+  const watching = connect((await direct("view")).ticket!)
+  await watching.opened
+  draw(1)
+  await until(() => watching.frames.length === 1)
+  expect(await direct("take")).toMatchObject({ error: { reason: "failed" } })
+
+  hub.since = 1_000
+  watching.send({ type: "auth", ticket: (await direct("take")).ticket!.ticket })
+  const state = () => watching.texts.findLast((text) => text.type === "control")
+  await until(() => state()?.mine === true)
+  const inputs = () => lines().filter((line) => line.type === "input")
+  const key = { type: "input", events: [{ type: "key", key: "a" }] } as const
+  const before = hub.renewed
+  watching.send(key)
+  await until(() => inputs().length === 1)
+  // Using it here keeps the hub's control from expiring there.
+  expect(hub.renewed).toBeGreaterThan(before)
+  expect(broker.locks()).toEqual([])
+
+  // Given back and taken again at the hub, from elsewhere: no longer this viewer's.
+  hub.since = 2_000
+  await until(() => state()?.holder === null, "the control to end here too")
+  watching.send(key)
+  await until(() => watching.texts.some((text) => text.type === "error" && text.message === "not_in_control"))
+  expect(inputs()).toHaveLength(1)
+
+  // It ends here by itself before the hub's would, should the hub stop answering.
+  const taken = Date.now()
+  watching.send({ type: "auth", ticket: (await direct("take")).ticket!.ticket })
+  await until(() => state()?.mine === true)
+  hub.fails = true
+  expect(state()?.expiresAt).toBeLessThan(taken + Resources.limits.controlIdleMs - directSettings.marginMs + 1_000)
+  expect(await direct("release")).toEqual({})
+  await until(() => state()?.holder === null)
+  // Lists and notices are the hub's.
+  expect(events).toEqual([])
 })
 
 function alive(pid: number) {

@@ -10,12 +10,13 @@ import { heldTabs, makeBrowseAdapter } from "./adapters/chrome-browse.js"
 import { makeRigAdapter } from "./adapters/rig-view.js"
 import type { Adapter, Entry, Image, Probe, StoredActivity, StreamSink } from "./adapters/types.js"
 import { makeInputQueue } from "./hub/input-queue.js"
+import { directSettings, remoteControl, type RemoteControl } from "./hub/remote.js"
 import { sign, verify } from "./hub/ticket.js"
 import { jpeg, size } from "./image.js"
 import type { Lock } from "./lock.js"
 import { makeMachine } from "./machine.js"
 import { ResourceProtocol } from "./protocol.js"
-import { rigCommand, rigEnabled, rigSource, type RigDevice, type RigSource } from "./rig.js"
+import { rigCommand, rigEnabled, rigPrefix, rigSource, type RigDevice, type RigSource } from "./rig.js"
 import { Resources } from "./rpc.js"
 
 type Reason = (typeof Resources.Unavailable.Type)["reason"]
@@ -46,6 +47,11 @@ export interface BrokerOptions {
   readonly browse: Adapter
   /** The rig's devices; without it only the browser's resources exist. */
   readonly rig?: { readonly source: RigSource; readonly adapter: Adapter }
+  /**
+   * The devices of this machine on a server that is not the hub: never listed, only streamed (`direct`) to who already
+   * has them from the hub, which decides who controls them.
+   */
+  readonly direct?: { readonly source: RigSource; readonly adapter: Adapter; readonly control: RemoteControl }
   /** Where the browse resources outlive a restart of the server; omitted keeps them in memory only. */
   readonly file?: string
   readonly now?: () => number
@@ -223,7 +229,11 @@ export function createBroker(options: BrokerOptions) {
   let probes = Promise.resolve()
   let probing = 0
 
-  const adapterOf = (entry: Entry) => (entry.rig && options.rig ? options.rig.adapter : options.browse)
+  const devicesOf = options.rig ?? options.direct
+  const adapterOf = (entry: Entry) => (entry.rig && devicesOf ? devicesOf.adapter : options.browse)
+  /** A device only the direct path knows: everything else about it is the hub's. */
+  const unlisted = (entry: Entry) => entry.rig !== undefined && options.rig === undefined
+  const renewals = new Map<string, number>()
 
   const load = async () => {
     if (!options.file) return
@@ -269,7 +279,10 @@ export function createBroker(options: BrokerOptions) {
     return () => void listeners.delete(listener)
   }
 
-  const changed = (...ids: string[]) => emit({ type: "changed", ids })
+  const changed = (...ids: string[]) => {
+    const listed = ids.filter((id) => !id.startsWith(rigPrefix) || options.rig)
+    if (listed.length > 0) emit({ type: "changed", ids: listed })
+  }
 
   const view = (entry: Entry): Resources.Resource => {
     const lock = locks.get(entry.id)
@@ -321,6 +334,12 @@ export function createBroker(options: BrokerOptions) {
   const found = (id: string) => {
     const entry = entries.get(id)
     if (!entry) throw new BrokerError("not_found", "Resource not found")
+    return entry
+  }
+
+  const listed = (id: string) => {
+    const entry = found(id)
+    if (unlisted(entry)) throw new BrokerError("not_found", "Resource not found")
     return entry
   }
 
@@ -456,7 +475,7 @@ export function createBroker(options: BrokerOptions) {
       return [item.id]
     })
     const ids = [...ended.map((entry) => entry.id), ...updated]
-    if (ids.length > 0) changed(...ids)
+    changed(...ids)
   }
 
   /** Tells every viewer of a stream that it ended, closes them and stops the stream. */
@@ -474,7 +493,7 @@ export function createBroker(options: BrokerOptions) {
   }
 
   const remove = (id: string) => {
-    const entry = found(id)
+    const entry = listed(id)
     if (entry.rig) throw new BrokerError("unsupported", "The rig owns this device; give it back with rig release")
     drop(entry)
   }
@@ -539,7 +558,7 @@ export function createBroker(options: BrokerOptions) {
         .released?.(entry)
         .catch(() => undefined)
     broadcastControl(id)
-    if (entry)
+    if (entry && !unlisted(entry))
       emit({
         type: "released",
         id,
@@ -552,7 +571,7 @@ export function createBroker(options: BrokerOptions) {
   }
 
   const control = async (id: string, action: "take" | "renew" | "release") => {
-    const entry = found(id)
+    const entry = listed(id)
     const at = now()
     if (action === "release") {
       await release(id, "returned")
@@ -574,6 +593,50 @@ export function createBroker(options: BrokerOptions) {
     }
     return { resource: view(entry), token: lock.token }
   }
+
+  /** Keeps the hub's control going, and this one with it; ends this one if the hub's ended or is another by now. */
+  const renewDirect = async (id: string) => {
+    const at = now()
+    renewals.set(id, at)
+    const since = await options.direct!.control.renew(id)
+    const lock = locks.get(id)
+    if (lock && lock.since !== since) await release(id, "expired")
+    if (since === undefined) return undefined
+    const held = {
+      token: locks.get(id)?.token ?? randomUUID(),
+      since,
+      expiresAt: at + Resources.limits.controlIdleMs - directSettings.marginMs,
+    }
+    return held
+  }
+
+  /**
+   * The direct path to a device of this machine (`docs/resources.md`, "Direct path"): a ticket to watch it, one to
+   * control it while the hub says Alexandre does, or the end of that control here, which comes before the hub's.
+   */
+  const direct = async (id: string, action: "view" | "take" | "release") => {
+    const entry = found(id)
+    if (!unlisted(entry)) throw new BrokerError("unsupported", "This server lists the resource itself")
+    if (action === "release") {
+      await release(id, "returned")
+      return undefined
+    }
+    if (action === "view") return ticket(id, "view")
+    const held = await renewDirect(id)
+    if (!held) throw new BrokerError("failed", "The hub says Alexandre does not control this device")
+    locks.set(id, held)
+    broadcastControl(id)
+    return ticket(id, "control")
+  }
+
+  /** The hub may end the control by itself, or another app may give it back: then it ends here too. */
+  const checkDirect = () =>
+    Promise.all(
+      [...locks].map(async ([id, lock]) => {
+        const since = await options.direct!.control.since(id).catch(() => lock.since)
+        if (locks.get(id) === lock && since !== lock.since) await release(id, "expired")
+      }),
+    )
 
   /** Redeemed on the broker's own port, or through the server's proxy at the same path. */
   const ticket = (id: string, capability: Resources.Capability): Resources.Ticket => {
@@ -1004,7 +1067,12 @@ export function createBroker(options: BrokerOptions) {
     if (entry.rig?.live.input === false) return "unsupported" as const
     // A batch with an input the resource's capabilities refuse is not applied at all.
     if (events.some((event) => !allowed(entry.capabilities, event))) return "not_allowed" as const
-    locks.set(id, { ...lock, expiresAt: now() + Resources.limits.controlIdleMs })
+    if (!unlisted(entry)) locks.set(id, { ...lock, expiresAt: now() + Resources.limits.controlIdleMs })
+    if (unlisted(entry) && now() - (renewals.get(id) ?? 0) > directSettings.renewMs)
+      // Without an answer it ends by itself, before the hub's.
+      void renewDirect(id)
+        .then((held) => held && locks.has(id) && locks.set(id, held))
+        .catch(() => undefined)
     const queue = queues.get(id) ?? inputQueue(id)
     const done = numbered
       ? (at: number | undefined) => {
@@ -1278,7 +1346,8 @@ export function createBroker(options: BrokerOptions) {
     if (listening) bind(listening.port, listening.insist)
     every(1_000, () => void expire())
     every(options.probeMs ?? 5_000, () => probing === 0 && void probe())
-    unwatch = options.rig?.source.watch(devices)
+    unwatch = devicesOf?.source.watch(devices)
+    if (options.direct) every(directSettings.checkMs, checkDirect)
     await load()
     await probe()
   }
@@ -1299,21 +1368,26 @@ export function createBroker(options: BrokerOptions) {
     close,
     listen,
     /** Every resource, newest use first. */
-    list: () => [...entries.values()].map(view).toSorted((a, b) => b.lastUsedAt - a.lastUsedAt),
-    get: (id: string) => view(found(id)),
+    list: () =>
+      [...entries.values()]
+        .filter((entry) => !unlisted(entry))
+        .map(view)
+        .toSorted((a, b) => b.lastUsedAt - a.lastUsedAt),
+    get: (id: string) => view(listed(id)),
     upsert,
     remove,
     finish,
     /** Queues a `changed` event for `ids`, relayed like every other. */
     announce: (ids: readonly string[]) => emit({ type: "changed", ids }),
     control,
-    ticket,
-    snapshot,
+    direct,
+    ticket: (id: string, capability: Resources.Capability) => ticket(listed(id).id, capability),
+    snapshot: (id: string, maxWidth?: number) => snapshot(listed(id).id, maxWidth),
     /** What Alexandre controls now. */
     locks: () =>
       [...locks].flatMap(([id, lock]): Lock[] => {
         const entry = entries.get(id)
-        if (!entry) return []
+        if (!entry || unlisted(entry)) return []
         return [
           {
             id,
@@ -1355,9 +1429,11 @@ declare global {
 export function sharedBroker(env: Readonly<Record<string, string | undefined>> = process.env) {
   if (globalThis.opencodeCustomResourceBroker) return globalThis.opencodeCustomResourceBroker
   const adapter = makeRigAdapter({ command: () => rigCommand(env) })
+  const hub = rigEnabled(env) ? undefined : remoteControl()
   const broker = createBroker({
     browse: makeBrowseAdapter(),
     ...(rigEnabled(env) ? { rig: { source: rigSource(env), adapter } } : {}),
+    ...(hub ? { direct: { source: rigSource(env, true), adapter, control: hub } } : {}),
     file: path.join(
       env.XDG_STATE_HOME || path.join(os.homedir(), ".local/state"),
       "opencode/resources-hub/resources.json",

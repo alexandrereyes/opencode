@@ -89,6 +89,7 @@ describe("resources contract", () => {
       "snapshot",
       "ticket",
       "control",
+      "direct",
       "focus",
       "stop",
       "dismiss",

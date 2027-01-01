@@ -377,6 +377,17 @@ export const Definition = Rpc.define({
       errors: error,
     },
     /**
+     * rev. 2027-01-01: the direct path to a rig device that runs on this server's own machine and that the hub lists:
+     * `view` gives a ticket to watch it here, `take` one to control it while the hub says Alexandre does (after the
+     * hub's own `control` `take`), `release` ends that here (before the hub's `release`). `not_found` for any other
+     * device, `unsupported` on the hub.
+     */
+    direct: {
+      input: Schema.toStandardSchemaV1(Schema.Struct({ id: ID, action: Schema.Literals(["view", "take", "release"]) })),
+      output: Schema.toStandardSchemaV1(Schema.Struct({ ticket: optional(Ticket) })),
+      errors: error,
+    },
+    /**
      * rev. 2026-11-07 (`browse-handoff-remoto.md`): brings the resource's tab to the front of its window and that window
      * to the front of its browser, for "Abrir no Chrome" on the Mac. browse brings no tab forward, so it always answers
      * `unavailable`: `failed` for a resource with `capabilities.focus: true`, whose tab the Mac app then selects itself,

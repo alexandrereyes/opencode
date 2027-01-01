@@ -67,6 +67,11 @@ export const registerResources = Effect.fn("Resources.register")(function* (
           if (!result.token) return { resource }
           return { resource, ticket: yield* call(() => broker.ticket(input.id, "control")) }
         }).pipe(Effect.mapError((error) => context.error("unavailable", error.message, { reason: error.reason }))),
+      direct: (input, context) =>
+        call(() => broker.direct(input.id, input.action)).pipe(
+          Effect.map((ticket) => (ticket ? { ticket } : {})),
+          Effect.mapError((error) => context.error("unavailable", error.message, { reason: error.reason })),
+        ),
       // browse brings no tab to the front: `failed` makes the Mac app select the tab itself, through AppleScript.
       focus: (input, context) =>
         call(() => {

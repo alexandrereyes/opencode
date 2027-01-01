@@ -38,6 +38,8 @@ const Status = Schema.Struct({
   agora: Schema.Number,
   maquinas: Schema.Array(Schema.Struct({ nome: Schema.String, ok: Schema.Boolean })),
   alocacoes: Schema.Array(Schema.Record(Schema.String, Schema.Unknown)),
+  /** The machine this copy of the status was written on; older rigs do not say. */
+  aqui: optional(Schema.Struct({ nome: Schema.String })),
 })
 const decodeStatus = Schema.decodeUnknownOption(Status)
 const decodeAllocation = Schema.decodeUnknownOption(Allocation)
@@ -49,8 +51,11 @@ export type RigDevice = Required<Pick<Entry, "id" | "kind" | "name" | "meta" | "
 /** The prefix of a rig device's resource ID; the rest is its allocation ID. */
 export const rigPrefix = "rig:"
 
-/** The devices a rig status lists that can be shown; none when it is stale, unreadable or older than allocations. */
-export function project(status: unknown, now: number): RigDevice[] {
+/**
+ * The devices a rig status lists that can be shown, or only this machine's (`here`); none when it is stale, unreadable
+ * or older than allocations.
+ */
+export function project(status: unknown, now: number, here = false): RigDevice[] {
   const decoded = Option.getOrUndefined(decodeStatus(status))
   if (!decoded || now - decoded.agora >= rigSettings.freshMs) return []
   const machines = new Set(decoded.maquinas.filter((machine) => machine.ok).map((machine) => machine.nome))
@@ -58,6 +63,7 @@ export function project(status: unknown, now: number): RigDevice[] {
   return decoded.alocacoes
     .flatMap((item) => Option.toArray(decodeAllocation(present(item))))
     .filter((item) => item.estado !== "desligando" && !item.celular && machines.has(item.maquina))
+    .filter((item) => !here || item.maquina === decoded.aqui?.nome)
     .map(device)
 }
 
@@ -120,8 +126,11 @@ export function rigEnabled(env: Env = process.env) {
 
 export const rigCommand = (env: Env = process.env) => Bun.which("rig", { PATH: env.PATH ?? "" }) ?? undefined
 
-/** The status file the rig server on this machine writes (`RIG_HOME`). Without the rig, no devices and no errors. */
-export function rigSource(env: Env = process.env): RigSource {
+/**
+ * The status file the rig server writes on this machine (`RIG_HOME`), all its devices or only the ones `here`. Without
+ * the rig, no devices and no errors.
+ */
+export function rigSource(env: Env = process.env, here = false): RigSource {
   const home = env.RIG_HOME || path.join(env.HOME || os.homedir(), ".local/share/rig")
   return {
     watch: (devices) => {
@@ -140,7 +149,7 @@ export function rigSource(env: Env = process.env): RigSource {
                 .json()
                 .catch(() => undefined)
             : undefined
-          if (!stopped) devices(project(status, Date.now()))
+          if (!stopped) devices(project(status, Date.now(), here))
         })().finally(() => {
           reading = undefined
           if (!again || stopped) return

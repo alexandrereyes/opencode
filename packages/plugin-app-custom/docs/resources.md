@@ -22,6 +22,9 @@ server ─┬─ browse's relay on this machine               an agent's tabs in
 - **In the server's process.** The registry, control locks, tickets and streams live in the server, once per process
   and shared by every Location. The separate hub process existed to isolate device adapters that could crash; those now
   live in `rig view` processes. The lock check of every shell command became a read in memory.
+- **Short way to a device, one authority over it.** A device next to Alexandre's own Mac does not have to cross to the
+  hub and back to be seen ([Direct path](#direct-path)), but the hub still lists it and decides who controls it. Every
+  failure of the short way falls back to the hub, so it can only make things faster.
 - **The browser never depends on the rig.** Each source works alone: with the rig missing, stopped or broken, browse
   resources and handoffs behave the same.
 
@@ -75,6 +78,7 @@ All methods fail with `unavailable` `{ reason: "not_found" | "gone" | "unsupport
 | `snapshot` | `{ id, maxWidth? }`                              | `{ mime, data (base64), takenAt, width?, height? }`; reused for 1.5 s; `gone` while it has no screen |
 | `ticket`   | `{ id }`                                         | view `Ticket`                                                                                |
 | `control`  | `{ id, action: "take" \| "renew" \| "release" }` | `{ resource, ticket? }`; `unsupported` when `capabilities.control` is `false`                 |
+| `direct`   | `{ id, action: "view" \| "take" \| "release" }`  | `{ ticket? }`, see [Direct path](#direct-path); `not_found` when this machine does not run the device, `unsupported` on the hub |
 | `focus`    | `{ id }`                                         | Always fails: `failed` for a browser, which the Mac app takes as its cue to select the tab itself, else `unsupported` |
 | `stop`     | `{ id }`                                         | Always `unsupported`; kept so older clients get an answer instead of an unknown method       |
 | `dismiss`  | `{ id }`                                         | `{}`; a browser leaves the lists until an agent uses it again. `unsupported` for the rig's devices |
@@ -98,8 +102,8 @@ runs the device. Tickets are signed with a secret made at each start of the serv
 A resource exists for every item of `alocacoes` in the rig's `status.json` that is not `desligando`, is no physical
 phone (`celular`) and is on a machine the rig reaches (`ok`). Read fields: `id`, `maquina`, `nome`, `plataforma`
 (`ios`, `android`), `estado` (`ligando`, `ocupado`, `desligando`; any other is ready), `modo` (`manual` for `rig get`,
-`test` for `rig run`), `sessao`, `instancia`, `serial`, `console`, `udid`, `celular`. An item that cannot be read is
-skipped alone. A status older than 15 s lists nothing: the rig stopped, and nobody knows what still runs.
+`test` for `rig run`), `sessao`, `instancia`, `serial`, `console`, `udid`, `celular`; and `aqui.nome` of the status, the
+machine that copy of it is on. An item that cannot be read is skipped alone. A status older than 15 s lists nothing: the rig stopped, and nobody knows what still runs.
 
 When an allocation goes, its viewers get `end { reason: "ended" }`, Alexandre's control ends without a notice (no screen
 is left to look at again) and its `rig view` is killed.
@@ -135,6 +139,26 @@ frame exactly as viewers receive it (below, "Binary messages"). Kind `0x01` is J
 
 Unknown kinds and messages are ignored. A process that ends with another code than 0 gives its last line of stderr as the
 reason.
+
+### Direct path
+
+The hub is the only server that lists the rig's devices, and it is not where most of them are: a touch on a simulator of
+the Mac went from the Mac to the hub and back, and so did the picture. A server that is not the hub and knows one
+(`OPENCODE_SUMMARY_HUB`, with the password it already uses for the summaries) therefore also shows the devices of its own
+machine, without listing them:
+
+1. The app gets the device from the hub, as always, and asks each other saved server that answers for
+   `direct { view }`. The one that runs the device gives a ticket for its own `/resources/*`.
+2. **Assumir controle** is the hub's `control { take }` first and then `direct { take }`, which asks the hub before it
+   gives a control ticket. Agents are refused by the hub's lock, as on the hub's path.
+3. While Alexandre uses the device, this server renews the hub's control every 20 s. It asks every 3 s whether the hub
+   ended it, and its own ends 10 s before the hub's would, so control never lasts here longer than there. Without the hub
+   nobody takes control here.
+4. Giving back is `direct { release }` and then the hub's `release`: the agent hears of it only when no input is left.
+
+The app goes back to the hub's path, control included, when the direct one fails, and tries the short one again after
+30 s. Nothing new is exposed: the same ports, proxy, tickets and password, between servers that already talk. A rig that
+does not say `aqui` yet, or an older server, leaves only the hub's path.
 
 ## Stream protocol
 
@@ -206,6 +230,23 @@ a frame is told. On a screen that moves by itself the frame proves the input was
 `script/measure-resources.ts` measures a device against this checkout's server code: touch → frame, points per second and
 how much longer a drag takes on the device than under the finger, frames per second, KB per frame and time to the first
 frame, with the delay and the bandwidth of each network leg as options. Compare two revisions with the same options.
+
+Measured on 2027-01-01 on the Mac, with the delays between Mac, hub and viewer simulated (26 ms each way, as measured
+then), touch → changed pixel in the median (p90 of a run varies from 165 to 380 ms on iOS, before and after):
+
+|                                         | Before          | Hub's path     | Direct, viewer 30 ms away | Direct, on the Mac |
+| --------------------------------------- | --------------- | -------------- | ------------------------- | ------------------ |
+| iOS, touch → pixel                      | 160–170 ms      | 157–168 ms     | 111–119 ms                | 53 ms              |
+| Android, touch → pixel                  | 190 ms          | 190 ms         | 140 ms                    | not measured       |
+| iOS, drag, points per second            | 16, 100 ms late | 60, in time    | 55–58                     |                    |
+| Android, drag (the emulator draws 30/s) | 15, 60 ms late  | 30–33, in time |                           |                    |
+| iOS, moving: size of a frame            | 180 KB          | 16 KB          |                           |                    |
+| iOS, moving, at 10 Mbit/s               | 7 frames/s      | 29             |                           |                    |
+| iOS, economy, at 4 Mbit/s               | 11 frames/s     | 28             |                           |                    |
+| iOS, first frame, nothing running       | 4.1–4.3 s       | 1.8–2.1 s      | 1.7–2.0 s                 | 1.9 s              |
+
+The browser, local relay, before → after: key → frame 145 → 60 ms, scroll → frame 270 → 120 ms, 2 → 4.5 frames per second
+while scrolling.
 
 ## Input queue
 
@@ -294,9 +335,10 @@ out every 2 s and 7 s without any answer drops the socket and reconnects, with a
 connection that worked. Input availability is separate from video: an `input_failed`/`input_overflow` error or a
 failed send shows a short notice and marks input unavailable until it clears. With servers that list them in
 `features`, the model acknowledges every frame, asks for `economy` on cellular or Low Data Mode (`NWPathMonitor`) and
-takes control with `auth` on the open socket instead of reconnecting; giving control back keeps the socket. Closing
+takes control with `auth` on the open socket instead of reconnecting; giving control back keeps the socket. At every
+connection to a rig device it tries the [direct path](#direct-path) first. Closing
 the viewer (`finish()`) gives control back without reopening anything; the app going to the background suspends the
 stream and coming back reconnects at once. The status pill shows how old the picture was when it reached the screen
 (capture → on screen, clock-corrected) while frames flow, otherwise the round trip; a long press lists the
-measurements (touch → screen, the first frame, frame age, capture → device, capture → server, decode, round trip, frames and KB per second, quality, held
+measurements (touch → screen, whether the path is direct, the first frame, frame age, capture → device, capture → server, decode, round trip, frames and KB per second, quality, held
 back and dropped frames). Source `notice`s and stream errors appear briefly above the bottom controls.
