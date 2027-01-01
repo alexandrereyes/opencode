@@ -1,7 +1,7 @@
 /**
  * An isolated browse for the checks that need the real thing: its own relay (`browse serve` with its home in a
  * temporary folder and its own port), and a headless Chromium with the unpacked browse extension paired through the
- * official `relay-pairing.json`, plus any other unpacked extension. Never a relay on 19988, never Alexandre's Chrome.
+ * official `relay-pairing.json`, plus the passkey companion when asked. Never a relay on 19988, never Alexandre's Chrome.
  * `browse-relay-check.ts` has its own copy of this setup.
  */
 import { createHash } from "node:crypto"
@@ -15,8 +15,8 @@ export interface LabOptions {
   readonly extension: string
   readonly chrome: string
   readonly port: number
-  /** Other unpacked extensions to load, by the folder name they get in the lab. */
-  readonly extensions?: Readonly<Record<string, string>>
+  /** The passkey companion (`extension/`), to connect to the resources server on this port. */
+  readonly companion?: number
   /** Chromium's DevTools port; none when absent. */
   readonly devtools?: number
 }
@@ -39,12 +39,11 @@ export async function startLab(options: LabOptions) {
   const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "browse-lab-")))
   const unpacked = path.join(root, "extension")
   await fs.cp(options.extension, unpacked, { recursive: true })
-  const others = await Promise.all(
-    Object.entries(options.extensions ?? {}).map(async ([name, source]) => {
-      await fs.cp(source, path.join(root, name), { recursive: true })
-      return path.join(root, name)
-    }),
-  )
+  const companion = path.join(root, "companion")
+  if (options.companion !== undefined) {
+    await fs.cp(path.join(import.meta.dir, "../extension"), companion, { recursive: true })
+    await Bun.write(path.join(companion, "config.json"), JSON.stringify({ port: options.companion }))
+  }
   const env = {
     ...process.env,
     OPENCODE_BROWSER_HOME: path.join(root, "browse"),
@@ -73,7 +72,7 @@ export async function startLab(options: LabOptions) {
       path.join(unpacked, "relay-pairing.json"),
       JSON.stringify({ code: await pairingCode(pair.stdout), port: options.port }),
     )
-    const loaded = [unpacked, ...others].join(",")
+    const loaded = [unpacked, ...(options.companion === undefined ? [] : [companion])].join(",")
     children.push(
       Bun.spawn(
         [

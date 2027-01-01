@@ -13,6 +13,7 @@ import {
 } from "./browse-relay.js"
 import { evaluate, fillLogin, follow, markFocused, PageFields, sweep, type Found } from "./login.js"
 import { pageScript } from "./login-page.js"
+import type { Companion, PasskeyRequest } from "../companion.js"
 import type { Adapter, Entry, Image, Probe, StreamSink } from "./types.js"
 
 /**
@@ -120,6 +121,8 @@ export interface ChromeState {
   readonly editTaps: number
   /** Null when the page asks for none: viewers merge each `meta` over the last one, so it is never left out. */
   readonly login: Login | null
+  /** The site asked for a passkey, which only the Mac can approve. Null without one, or without the companion extension. */
+  readonly passkey: PasskeyRequest | null
   /** CSS pixels of the mirrored viewport. */
   readonly viewport?: { readonly width: number; readonly height: number }
 }
@@ -152,6 +155,7 @@ interface View {
   focus: Focus
   editTaps: number
   login?: Found
+  passkey?: PasskeyRequest
   /** The iframe (its selector) that has the focus, if one does. */
   frame?: string
   /** The documents a secret went to (an iframe's selector, or the tab's page), by tab, to empty once control ends. */
@@ -221,8 +225,8 @@ const kept = (tab: ListedTab): BrowseTab => ({
   ...(tab.group === undefined ? {} : { group: tab.group }),
 })
 
-/** The browse resources' adapter. */
-export function makeBrowseAdapter() {
+/** The browse resources' adapter. `companion`: the extension that hears of passkey requests, where there is one. */
+export function makeBrowseAdapter(companion?: Companion) {
   const views = new Map<string, View>()
 
   const viewOf = (entry: Entry) => {
@@ -324,6 +328,7 @@ export function makeBrowseAdapter() {
       focus: view.focus,
       editTaps: view.editTaps,
       login: view.login ? shownLogin(view.login, view.page?.url) : null,
+      passkey: view.passkey ?? null,
       ...(view.viewport
         ? { viewport: { width: Math.round(view.viewport.width), height: Math.round(view.viewport.height) } }
         : {}),
@@ -483,6 +488,15 @@ export function makeBrowseAdapter() {
     return result
   }
 
+  /** Alexandre touched the tab: its passkey requests come to the viewer from now on, until control ends. */
+  const watch = (view: View) => {
+    if (view.tab === undefined) return
+    companion?.hold(view.entry.id, view.tab, (request) => {
+      view.passkey = request
+      publish(view)
+    })
+  }
+
   /** Waits `ms` before the next capture, or less when an input or the end of the stream comes first. */
   const pause = (view: View, ms: number, signal: AbortSignal) =>
     new Promise<void>((resolve) => {
@@ -638,6 +652,7 @@ export function makeBrowseAdapter() {
     async input(entry: Entry, event: Input) {
       const view = viewOf(entry)
       view.controlled = true
+      watch(view)
       switch (event.type) {
         case "touch":
           return touch(view, event)
@@ -663,6 +678,10 @@ export function makeBrowseAdapter() {
           return
         case "login":
           return login(view, event)
+        case "passkey":
+          if (companion?.answer(entry.id, event.id, event.action) && event.action === "approve")
+            view.sink?.notice?.("A aba está na frente no Chrome do Mac: peça a passkey de novo por lá e aprove.")
+          return
         case "navigate":
           return navigate(view, event)
         case "button":
@@ -675,6 +694,7 @@ export function makeBrowseAdapter() {
       const view = views.get(entry.id)
       if (!view) return
       view.controlled = false
+      companion?.drop(entry.id)
       // Control taken again is Alexandre back at the page: what he left is his until he gives it back once more.
       const back = () => view.controlled
       await Promise.all(

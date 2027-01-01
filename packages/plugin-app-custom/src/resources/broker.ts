@@ -9,6 +9,7 @@ import { BrowseTab, tabNumber } from "./adapters/browse-relay.js"
 import { heldTabs, makeBrowseAdapter } from "./adapters/chrome-browse.js"
 import { makeRigAdapter } from "./adapters/rig-view.js"
 import type { Adapter, Entry, Image, Probe, StoredActivity, StreamSink } from "./adapters/types.js"
+import { makeCompanion, type Companion, type CompanionData } from "./companion.js"
 import { makeInputQueue } from "./hub/input-queue.js"
 import { sign, verify } from "./hub/ticket.js"
 import { jpeg, size } from "./image.js"
@@ -44,6 +45,8 @@ export function brokerError(error: unknown) {
 export interface BrokerOptions {
   /** Alexandre's Chrome, through browse's relay. */
   readonly browse: Adapter
+  /** The Chrome extension that hears of passkey requests, which connects to this server's `/companion`. */
+  readonly companion?: Companion
   /** The rig's devices; without it only the browser's resources exist. */
   readonly rig?: { readonly source: RigSource; readonly adapter: Adapter }
   /** Where the browse resources outlive a restart of the server; omitted keeps them in memory only. */
@@ -114,7 +117,12 @@ const decodeInputs = Schema.decodeUnknownOption(
   Schema.Struct({ events: Schema.Array(ResourceProtocol.Input).check(Schema.isMaxLength(64)) }),
 )
 
-type SocketData = { readonly id: string; readonly capability: Resources.Capability; readonly lock?: string }
+type ViewerData = { readonly id: string; readonly capability: Resources.Capability; readonly lock?: string }
+/** The sockets of this server: a viewer's stream, or the Chrome companion's (`companion.ts`). */
+type SocketData = ViewerData | CompanionData
+const isCompanion = (socket: ServerWebSocket<SocketData>): socket is ServerWebSocket<CompanionData> =>
+  "companion" in socket.data
+const isViewer = (socket: ServerWebSocket<SocketData>): socket is ServerWebSocket<ViewerData> => "id" in socket.data
 
 type Frame = { readonly encoded: Uint8Array; readonly payload: Uint8Array; readonly keyframe: boolean }
 
@@ -1009,6 +1017,10 @@ export function createBroker(options: BrokerOptions) {
   const fetch = async (request: Request, server: Server<SocketData>) => {
     const url = new URL(request.url)
     const parts = url.pathname.split("/").filter(Boolean)
+    if (url.pathname === "/companion") {
+      if (!options.companion?.accepts(request)) return status(404)
+      return server.upgrade(request, { data: { companion: true } }) ? undefined : status(400)
+    }
     if (parts[0] !== "resources" || parts.length !== 3) return status(404)
     const id = decodeURIComponent(parts[1] ?? "")
     const action = parts[2]
@@ -1017,7 +1029,7 @@ export function createBroker(options: BrokerOptions) {
     if (!entries.has(id)) return status(404)
     if (action === "snapshot" && request.method === "GET") return image(id, url)
     if (action === "stream" && request.method === "GET") {
-      const data: SocketData = { id, capability: claims.c, ...(claims.l ? { lock: claims.l } : {}) }
+      const data: ViewerData = { id, capability: claims.c, ...(claims.l ? { lock: claims.l } : {}) }
       if (server.upgrade(request, { data })) return undefined
       return mjpeg(id, data)
     }
@@ -1031,7 +1043,7 @@ export function createBroker(options: BrokerOptions) {
     return status(404)
   }
 
-  const mjpeg = (id: string, data: SocketData) => {
+  const mjpeg = (id: string, data: ViewerData) => {
     const boundary = "opencode-frame"
     const encoder = new TextEncoder()
     let viewer: Viewer | undefined
@@ -1094,6 +1106,8 @@ export function createBroker(options: BrokerOptions) {
   const sockets = new WeakMap<ServerWebSocket<SocketData>, Viewer>()
   const websocket = {
     open(socket: ServerWebSocket<SocketData>) {
+      if (isCompanion(socket)) return options.companion?.open(socket)
+      if (!isViewer(socket)) return
       const viewer: Viewer = {
         capability: socket.data.capability,
         ...(socket.data.lock ? { lock: socket.data.lock } : {}),
@@ -1112,6 +1126,7 @@ export function createBroker(options: BrokerOptions) {
     },
     message(socket: ServerWebSocket<SocketData>, message: string | Buffer) {
       if (typeof message !== "string") return
+      if (!isViewer(socket)) return options.companion?.message(message)
       const parsed = decodeClient(message)
       if (Option.isNone(parsed)) return void socket.send(JSON.stringify({ type: "error", message: "invalid message" }))
       if (parsed.value.type === "ping")
@@ -1144,6 +1159,8 @@ export function createBroker(options: BrokerOptions) {
       if (viewer) flush(viewer)
     },
     close(socket: ServerWebSocket<SocketData>) {
+      if (isCompanion(socket)) return options.companion?.close(socket)
+      if (!isViewer(socket)) return
       const viewer = sockets.get(socket)
       if (viewer) unsubscribe(socket.data.id, viewer)
     },
@@ -1272,8 +1289,10 @@ declare global {
 export function sharedBroker(env: Readonly<Record<string, string | undefined>> = process.env) {
   if (globalThis.opencodeCustomResourceBroker) return globalThis.opencodeCustomResourceBroker
   const adapter = makeRigAdapter({ command: () => rigCommand(env) })
+  const companion = makeCompanion()
   const broker = createBroker({
-    browse: makeBrowseAdapter(),
+    browse: makeBrowseAdapter(companion),
+    companion,
     ...(rigEnabled(env) ? { rig: { source: rigSource(env), adapter } } : {}),
     file: path.join(
       env.XDG_STATE_HOME || path.join(os.homedir(), ".local/state"),
