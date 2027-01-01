@@ -34,9 +34,11 @@ let sent = 0
 let acked = 0
 let streaming = false
 let taken = 0
+let late: unknown
 const pump = () => {
   if (!streaming || !existsSync(`${log}.frames`)) return
-  const frames = readFileSync(`${log}.frames`, "utf8").trim().split("\n")
+  // The file exists, empty, for an instant before its first line.
+  const frames = readFileSync(`${log}.frames`, "utf8").split("\n").filter(Boolean)
   while (taken < frames.length && sent - acked < 3) {
     const frame = Buffer.alloc(14)
     frame.writeUInt8(1, 0)
@@ -62,7 +64,12 @@ function receive(message: { type: string; id?: string; n?: number; event?: { typ
     json({ type: "snapshot", id: message.id, mime: "image/jpeg", data: jpeg, width: 1, height: 1 })
   if (message.type === "input") {
     const fails = message.event?.text === "falha"
-    json({ type: "input_ack", id: message.id, ...(fails ? { error: "could not type falha" } : {}) })
+    const answer = { type: "input_ack", id: message.id, ...(fails ? { error: "could not type falha" } : {}) }
+    // Far away: this one is answered only once the next input has arrived.
+    if (message.event?.text === "longe") return void (late = answer)
+    if (late) json(late)
+    late = undefined
+    json(answer)
   }
   if (message.type === "stop") process.exit(0)
 }

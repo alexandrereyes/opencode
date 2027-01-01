@@ -83,11 +83,16 @@ export type Profile = typeof Profile.Type
  * connection has received so far; once a viewer acknowledges, the server keeps at most `maxFramesInFlight` frames on
  * the way to it and holds back only the newest one. `profile` asks for a stream quality. `auth` swaps the socket's
  * ticket in place (a control ticket after taking control), so the stream is not torn down. Clients send these only
- * after the server's `features` lists them.
+ * after the server's `features` lists them. `seq` numbers an `input` so the server can say which frame shows it
+ * (`echo`).
  */
 export const ClientMessage = Schema.Union([
   Schema.Struct({ type: Schema.Literal("ping"), t: Schema.Number }),
-  Schema.Struct({ type: Schema.Literal("input"), events: Schema.Array(Input).check(Schema.isMaxLength(64)) }),
+  Schema.Struct({
+    type: Schema.Literal("input"),
+    events: Schema.Array(Input).check(Schema.isMaxLength(64)),
+    seq: optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  }),
   Schema.Struct({ type: Schema.Literal("ack"), n: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)) }),
   Schema.Struct({ type: Schema.Literal("profile"), value: Profile }),
   Schema.Struct({ type: Schema.Literal("auth"), ticket: Schema.String.check(Schema.isMaxLength(2_000)) }),
@@ -126,6 +131,8 @@ export type ServerMessage =
       readonly ack: boolean
       readonly auth: boolean
       readonly profiles: readonly Profile[]
+      /** `input` takes a `seq`, answered with `echo`. */
+      readonly echo: boolean
     }
   | Hello
   /** Something the viewer should show discreetly, from the adapter (for example that the browser would not capture the tab). */
@@ -144,7 +151,14 @@ export type ServerMessage =
       readonly replaced: number
       readonly dropped: number
       readonly inFlight?: number
+      /** Inputs the resource applied since this stream started; moves merged while they waited count once. */
+      readonly applied: number
     }
+  /**
+   * Comes right before the first frame captured after the input numbered `seq` was applied, so the client measures
+   * touch → screen with its own clock. Only the newest input waiting for a frame is told.
+   */
+  | { readonly type: "echo"; readonly seq: number }
   | { readonly type: "pong"; readonly t: number; readonly hub: number }
   | { readonly type: "control"; readonly holder: "user" | null; readonly expiresAt?: number; readonly mine: boolean }
   | { readonly type: "meta"; readonly value: Record<string, unknown> }

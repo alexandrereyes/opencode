@@ -13,6 +13,7 @@ async function serve() {
   const started = { count: 0 }
   const inputs: ResourceProtocol.Input[] = []
   const gate = { open: Promise.resolve() }
+  const clock = { now: 1_000 }
   const adapter: Adapter = {
     snapshot: async () => ({ mime: "image/jpeg", data: new Uint8Array([0xff, 0xd8, 0xff, 0xd9]) }),
     stream: async (_entry, sink, signal) => {
@@ -26,7 +27,7 @@ async function serve() {
       inputs.push(event)
     },
   }
-  const broker = createBroker({ browse: adapter, machine: async () => undefined })
+  const broker = createBroker({ browse: adapter, machine: async () => undefined, now: () => clock.now })
   closers.push(broker.close)
   await broker.start({ port: 0 })
   const resource = await broker.upsert({ kind: "chrome", meta: { kind: "chrome", browse: "entrega" } })
@@ -34,7 +35,7 @@ async function serve() {
     const ticket = broker.ticket(resource.id, capability)
     return `${scheme}://127.0.0.1:${ticket.loopbackPort}${ticket.path}/${action}?ticket=${ticket.ticket}`
   }
-  return { broker, resource, sinks, started, inputs, gate, url }
+  return { broker, resource, sinks, started, inputs, gate, clock, url }
 }
 
 /** A JPEG-shaped payload whose first bytes number it, `size` bytes long. */
@@ -51,9 +52,15 @@ function client(url: string, options: { acknowledge?: boolean } = {}) {
   ws.binaryType = "arraybuffer"
   const frames: Uint8Array[] = []
   const texts: { type: string; [key: string]: unknown }[] = []
+  /** What arrived, in order: the type of a text, the number of a frame. */
+  const order: (string | number)[] = []
   ws.onmessage = (event) => {
-    if (typeof event.data === "string") return void texts.push(JSON.parse(event.data))
-    frames.push(new Uint8Array(event.data))
+    if (typeof event.data !== "string") {
+      frames.push(new Uint8Array(event.data))
+      return void order.push(number(frames.at(-1)!))
+    }
+    texts.push(JSON.parse(event.data))
+    order.push(texts.at(-1)!.type)
   }
   const until = async (predicate: () => boolean, ms = 3_000) => {
     const deadline = Date.now() + ms
@@ -67,6 +74,7 @@ function client(url: string, options: { acknowledge?: boolean } = {}) {
     ws,
     frames,
     texts,
+    order,
     until,
     ack,
     opened: new Promise((resolve) => (ws.onopen = resolve)).then(() => {
@@ -183,6 +191,26 @@ describe("frame delivery", () => {
     expect(received.length).toBeLessThan(20)
     await reader.cancel()
   })
+})
+
+test("the frame that shows an input is told apart from the ones captured before it", async () => {
+  const hub = await serve()
+  await hub.broker.control(hub.resource.id, "take")
+  const control = client(hub.url("control"))
+  await control.opened
+  await control.until(() => hub.sinks.length === 1)
+  const key = { type: "key", key: "Enter" }
+  control.ws.send(JSON.stringify({ type: "input", seq: 1, events: [key] }))
+  control.ws.send(JSON.stringify({ type: "input", seq: 2, events: [key, key] }))
+  await control.until(() => hub.inputs.length === 3)
+  // Already being captured when the input was applied: it cannot show it.
+  hub.sinks[0]!.frame(payload(1), { capturedAt: 999 })
+  hub.sinks[0]!.frame(payload(2), { capturedAt: 1_000 })
+  hub.sinks[0]!.frame(payload(3), { capturedAt: 1_001 })
+  await control.until(() => control.frames.length === 3)
+  expect(control.order.filter((item) => item === "echo" || typeof item === "number")).toEqual([1, "echo", 2, 3])
+  expect(control.texts.filter((text) => text.type === "echo")).toEqual([{ type: "echo", seq: 2 }])
+  control.ws.close()
 })
 
 describe("input queue", () => {

@@ -128,7 +128,7 @@ frame exactly as viewers receive it (below, "Binary messages"). Kind `0x01` is J
 | `{ type: "hello", format, width, height, scale?, codec? }`, `{ type: "meta", value }`, `{ type: "notice", message }` | As in the stream protocol |
 | `{ type: "snapshot", id, mime, data, width?, height? }`  | `data` in base64                                                                         |
 | `{ type: "snapshot_error", id, message }`                |                                                                                          |
-| `{ type: "input_ack", id, error? }`                      | `error` is never shown or logged: it could repeat what was typed                         |
+| `{ type: "input_ack", id, error?, at? }`                 | `at`: when it was applied, on the clock of the frames' capture times. `error` is never shown or logged: it could repeat what was typed |
 | `{ type: "error", message }`                             | The device cannot be shown any more; viewers get the message and the process is ended     |
 
 Unknown kinds and messages are ignored. A process that ends with another code than 0 gives its last line of stderr as the
@@ -136,10 +136,11 @@ reason.
 
 ## Stream protocol
 
-Text messages server → client: `features { ack, auth, profiles }` (first),
+Text messages server → client: `features { ack, auth, profiles, echo }` (first),
 `hello { format: "jpeg"|"png"|"h264", width, height, scale?, codec? }`,
 `control { holder: "user"|null, expiresAt?, mine }`, `meta { value }` (kind state such as `{ url, title }`),
-`stats { hub, capture?, frames, bytes, replaced, dropped, inFlight? }` (every 2 s), `notice { message }` (an adapter's
+`stats { hub, capture?, frames, bytes, replaced, dropped, inFlight?, applied }` (every 2 s), `echo { seq }`
+([Measuring](#measuring)), `notice { message }` (an adapter's
 diagnosis, shown discreetly), `pong { t, hub }`, `error { message }`, `end { reason }`. `error` messages include
 `not_in_control`, `unsupported`, `input_failed` (an input could not be applied; the event is never echoed),
 `input_overflow` and `invalid_ticket`; a failing stream ends with `error` carrying the adapter's message.
@@ -152,7 +153,7 @@ Binary messages are frames: `u8 version = 1`, `u8 flags` (bit 0 keyframe), `f64`
 ms; the receipt time when the source gives none), payload (one JPEG/PNG image or one H.264 access
 unit). A new viewer gets `features`, `control`, the cached `hello`, the latest `meta` and the last keyframe at once.
 
-Text messages client → server: `ping { t }`, `input { events }` (≤ 64 events) and, only when `features` lists them,
+Text messages client → server: `ping { t }`, `input { events, seq? }` (≤ 64 events) and, only when `features` lists them,
 `ack { n }`, `profile { value: "standard"|"economy" }` and `auth { ticket }`. Input coordinates are normalized to the
 frame (0…1, top left): `touch { phase: began|moved|ended|cancelled, x, y, pointer? }`, `scroll { x, y, dx, dy }`
 (fractions of the frame), `key { key, modifiers? }` (DOM key names), `text { text }` (never logged),
@@ -185,6 +186,18 @@ Each viewer is served on its own, so a slow viewer never holds back a fast one s
 - **MJPEG fallback.** Counted in bytes (512 KiB), with `Cache-Control: no-store, no-transform` and
   `X-Accel-Buffering: no`; the newest part is held back like a WebSocket frame and repeated once after 100 ms when
   nothing newer follows, because an HTTP client shows a part only when the next boundary arrives.
+
+## Measuring
+
+What Alexandre feels is the time from a touch to the picture that shows it, across machines whose clocks differ. With
+`features.echo`, a client numbers its inputs (`seq`) and the server sends `echo { seq }` right before the first frame
+captured after that input was applied: the client then needs only its own clock. Only the newest input still waiting for
+a frame is told. On a screen that moves by itself the frame proves the input was applied, not that it changed anything.
+`stats.applied` counts the inputs the resource applied; between two reports it gives the points per second of a drag.
+
+`script/measure-resources.ts` measures a device against this checkout's server code: touch → frame, points per second and
+how much longer a drag takes on the device than under the finger, frames per second, KB per frame and time to the first
+frame, with the delay and the bandwidth of each network leg as options. Compare two revisions with the same options.
 
 ## Input queue
 

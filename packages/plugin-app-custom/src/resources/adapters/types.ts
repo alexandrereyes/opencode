@@ -111,7 +111,8 @@ export interface Adapter {
   probe?(entries: readonly Entry[]): Promise<ReadonlyMap<string, Probe>>
   snapshot(entry: Entry, maxWidth?: number): Promise<Image>
   stream(entry: Entry, sink: StreamSink, signal: AbortSignal): Promise<void>
-  input(entry: Entry, event: Input): Promise<void>
+  /** Resolves once applied; a device's, with the time then on the clock of its frames' `capturedAt`, if it says. */
+  input(entry: Entry, event: Input): Promise<number | void>
   /**
    * Completes a registration's metadata before the broker matches it: browse's integer for the tab `targetID` names by
    * integer or chosen id, which must be open.

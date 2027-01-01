@@ -116,7 +116,14 @@ const decodeInputs = Schema.decodeUnknownOption(
 
 type SocketData = { readonly id: string; readonly capability: Resources.Capability; readonly lock?: string }
 
-type Frame = { readonly encoded: Uint8Array; readonly payload: Uint8Array; readonly keyframe: boolean }
+type Frame = {
+  readonly encoded: Uint8Array
+  readonly payload: Uint8Array
+  readonly keyframe: boolean
+  /** Its number in the stream. */
+  readonly index: number
+  readonly capturedAt?: number
+}
 
 /** Per-viewer stream counters, for `stats` messages and measurements. */
 type ViewerStats = { frames: number; bytes: number; replaced: number; dropped: number }
@@ -134,6 +141,8 @@ interface Viewer {
   sent: number
   acked?: number
   profile: ResourceProtocol.Profile
+  /** The newest numbered input applied and not yet seen in a frame: when it was applied, and the last frame before. */
+  echo?: { readonly seq: number; readonly at?: number; readonly after: number }
   readonly stats: ViewerStats
   text(message: ResourceProtocol.ServerMessage): void
   frame(frame: Frame): void
@@ -148,6 +157,9 @@ interface Live {
   /** Latest `meta`, replayed to viewers that join later (an iOS Simulator's rotation). */
   meta?: Record<string, unknown>
   keyframe?: Frame
+  /** Frames received and inputs applied since it started. */
+  frames: number
+  applied: number
   /** Capture → server ages (ms) since the last `stats`, for frames whose adapter reported `capturedAt`. */
   readonly captures: number[]
   /** Adapters waiting in `whenReady`. */
@@ -722,6 +734,8 @@ export function createBroker(options: BrokerOptions) {
       controller: new AbortController(),
       viewers: new Set(),
       captures: [],
+      frames: 0,
+      applied: 0,
       waiters: new Set(),
       profile: viewer.profile,
       paced: adapter.paced ?? false,
@@ -739,8 +753,9 @@ export function createBroker(options: BrokerOptions) {
       return wake(live)
     }
     lives.set(id, live)
-    const deliver = (frame: Frame, capturedAt: number | undefined) => {
-      if (capturedAt !== undefined) live.captures.push(now() - capturedAt)
+    const deliver = (received: Omit<Frame, "index">) => {
+      const frame = { ...received, index: ++live.frames }
+      if (frame.capturedAt !== undefined) live.captures.push(now() - frame.capturedAt)
       if (frame.keyframe) live.keyframe = frame
       live.viewers.forEach((item) => offer(item, frame, live.hello?.format === "h264"))
     }
@@ -756,13 +771,13 @@ export function createBroker(options: BrokerOptions) {
       frame: (payload, options = {}) => {
         const keyframe = live.hello?.format !== "h264" || options.keyframe === true
         const encoded = ResourceProtocol.encodeFrame(payload, options.capturedAt ?? now(), keyframe)
-        deliver({ encoded, payload, keyframe }, options.capturedAt)
+        deliver({ encoded, payload, keyframe, capturedAt: options.capturedAt })
       },
       encoded: (encoded) => {
         const frame = ResourceProtocol.decodeFrame(encoded)
         if (!frame) return
         const keyframe = live.hello?.format !== "h264" || frame.keyframe
-        deliver({ encoded, payload: frame.payload, keyframe }, frame.capturedAt)
+        deliver({ encoded, payload: frame.payload, keyframe, capturedAt: frame.capturedAt })
       },
       meta: (value) => {
         live.meta = value
@@ -827,6 +842,7 @@ export function createBroker(options: BrokerOptions) {
         ...(capture ? { capture } : {}),
         ...viewer.stats,
         ...(viewer.acked === undefined ? {} : { inFlight: viewer.sent - viewer.acked }),
+        applied: live.applied,
       }),
     )
   }
@@ -851,6 +867,10 @@ export function createBroker(options: BrokerOptions) {
     viewer.sent++
     viewer.stats.frames++
     viewer.stats.bytes += frame.encoded.byteLength
+    if (viewer.echo && shows(frame, viewer.echo)) {
+      viewer.text({ type: "echo", seq: viewer.echo.seq })
+      viewer.echo = undefined
+    }
     viewer.frame(frame)
   }
 
@@ -924,7 +944,12 @@ export function createBroker(options: BrokerOptions) {
     live.linger.unref()
   }
 
-  const applyInput = (id: string, token: string | undefined, events: readonly ResourceProtocol.Input[]) => {
+  const applyInput = (
+    id: string,
+    token: string | undefined,
+    events: readonly ResourceProtocol.Input[],
+    numbered?: { readonly viewer: Viewer; readonly seq: number },
+  ) => {
     const entry = entries.get(id)
     const lock = locks.get(id)
     if (!entry) return "not_found" as const
@@ -934,14 +959,24 @@ export function createBroker(options: BrokerOptions) {
     if (events.some((event) => !allowed(entry.capabilities, event))) return "not_allowed" as const
     locks.set(id, { ...lock, expiresAt: now() + Resources.limits.controlIdleMs })
     const queue = queues.get(id) ?? inputQueue(id)
-    return queue.enqueue(token, events) ? ("ok" as const) : ("input_overflow" as const)
+    const done = numbered
+      ? (at: number | undefined) => {
+          numbered.viewer.echo = { seq: numbered.seq, at, after: numbered.viewer.live?.frames ?? 0 }
+        }
+      : undefined
+    return queue.enqueue(token, events, done) ? ("ok" as const) : ("input_overflow" as const)
   }
 
   const inputQueue = (id: string) => {
     const queue = makeInputQueue({
       apply: async (event) => {
         const entry = entries.get(id)
-        if (entry) await adapterOf(entry).input(entry, event)
+        if (!entry) return
+        // A browser's frames carry this server's clock; a device's its own, which the rig tells.
+        const at = (await adapterOf(entry).input(entry, event)) ?? (entry.rig ? undefined : now())
+        const live = lives.get(id)
+        if (live) live.applied++
+        return at
       },
       holds: (token) => locks.get(id)?.token === token,
       failed: (error) => {
@@ -1083,7 +1118,13 @@ export function createBroker(options: BrokerOptions) {
         close: () => socket.close(1000),
       }
       sockets.set(socket, viewer)
-      viewer.text({ type: "features", ack: true, auth: true, profiles: ResourceProtocol.Profile.literals })
+      viewer.text({
+        type: "features",
+        ack: true,
+        auth: true,
+        profiles: ResourceProtocol.Profile.literals,
+        echo: true,
+      })
       subscribe(socket.data.id, viewer)
     },
     message(socket: ServerWebSocket<SocketData>, message: string | Buffer) {
@@ -1112,7 +1153,13 @@ export function createBroker(options: BrokerOptions) {
       }
       if (viewer.capability !== "control")
         return void socket.send(JSON.stringify({ type: "error", message: "not_in_control" }))
-      const result = applyInput(socket.data.id, viewer.lock, parsed.value.events)
+      const seq = parsed.value.seq
+      const result = applyInput(
+        socket.data.id,
+        viewer.lock,
+        parsed.value.events,
+        seq === undefined ? undefined : { viewer, seq },
+      )
       if (result !== "ok") socket.send(JSON.stringify({ type: "error", message: result }))
     },
     drain(socket: ServerWebSocket<SocketData>) {
@@ -1357,6 +1404,12 @@ function allowed(capabilities: Resources.Capabilities | undefined, event: Resour
     return event.action === "tab" ? capabilities?.tabs !== false : capabilities?.navigation !== false
   if (event.type === "button" && event.button === "back") return capabilities?.navigation !== false
   return true
+}
+
+/** Whether `frame` was captured after the input of `echo` was applied; without both times, whether it came after. */
+function shows(frame: Frame, echo: NonNullable<Viewer["echo"]>) {
+  if (echo.at === undefined || frame.capturedAt === undefined) return frame.index > echo.after
+  return frame.capturedAt >= echo.at
 }
 
 function status(code: number) {

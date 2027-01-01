@@ -50,7 +50,12 @@ const Message = Schema.Union([
     ...Size,
   }),
   Schema.Struct({ type: Schema.Literal("snapshot_error"), id: Schema.String, message: Schema.String }),
-  Schema.Struct({ type: Schema.Literal("input_ack"), id: Schema.String, error: Schema.optional(Schema.String) }),
+  Schema.Struct({
+    type: Schema.Literal("input_ack"),
+    id: Schema.String,
+    error: Schema.optional(Schema.String),
+    at: Schema.optional(Schema.Number),
+  }),
 ])
 type Message = typeof Message.Type
 const decodeMessage = Schema.decodeUnknownOption(Schema.fromJsonString(Message))
@@ -151,7 +156,7 @@ function open(command: string, allocation: string, ended: () => void) {
   const ready = Promise.withResolvers<void>()
   const closed = Promise.withResolvers<void>()
   const snapshots = new Map<string, Waiter<Image>>()
-  const inputs = new Map<string, Waiter<void>>()
+  const inputs = new Map<string, Waiter<number | undefined>>()
   let sink: StreamSink | undefined
   let hello: Extract<Message, { type: "hello" }> | undefined
   let meta: Record<string, unknown> | undefined
@@ -237,7 +242,7 @@ function open(command: string, allocation: string, ended: () => void) {
       case "input_ack": {
         const waiter = inputs.get(message.id)
         // The rig's reason could repeat what was typed: it goes no further.
-        return message.error === undefined ? waiter?.resolve() : waiter?.reject(new Error("rig view input failed"))
+        return message.error === undefined ? waiter?.resolve(message.at) : waiter?.reject(new Error("rig view input failed"))
       }
     }
   }
