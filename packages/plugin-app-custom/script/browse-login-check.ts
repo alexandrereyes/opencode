@@ -115,13 +115,12 @@ try {
     jsonOf(await callTool("eval", { tab, expression, world: "main", ...(frame ? { frame } : {}) }), Schema.Unknown)
   const go = async (route: string) => {
     send({ type: "navigate", action: "url", url: origin + route })
-    await until(() => state?.url === origin + route, 10_000, route).catch((error) => {
-      console.log(JSON.stringify([state, messages.filter((message) => message.type === "error")]))
-      throw error
-    })
+    // A capture under way when the page changes may never answer (browse 0.5.2), and the viewer hears nothing until the
+    // adapter gives it up (`browseSettings.callMs`).
+    await until(() => state?.url === origin + route, 20_000, route)
   }
   const asks = (...fields: string[]) =>
-    until(() => state?.login?.fields.join() === fields.join(), 8_000, `a login for ${fields.join()}`)
+    until(() => state?.login?.fields.join() === fields.join(), 20_000, `a login for ${fields.join()}`)
   const tap = async (expression: string, frame?: string) => {
     const [x, y, width, height] = (await read(
       `(()=>{const r=(${expression}).getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2,innerWidth,innerHeight]})()`,
@@ -146,7 +145,7 @@ try {
   check(`the user name is typed (${first.ms} ms)`, first.result === "filled", first)
   check("as it is", (await read("u.value")) === secret.username)
   await tap("document.querySelector('button')")
-  await until(() => state?.url === `${origin}/login/password`, 10_000, "the second screen")
+  await until(() => state?.url === `${origin}/login/password`, 20_000, "the second screen")
   await asks("password")
   const second = await login({ password: secret.password })
   check(`the password is typed (${second.ms} ms)`, second.result === "filled", second)
