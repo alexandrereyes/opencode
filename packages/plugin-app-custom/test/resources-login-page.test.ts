@@ -1,12 +1,13 @@
 import { expect, test } from "bun:test"
 import { Window } from "happy-dom"
-import { pageScript } from "../src/resources/adapters/login-page"
+import { confirmScript, markScript, pageScript, sweepScript } from "../src/resources/adapters/login-page"
 import { PageFields } from "../src/resources/adapters/login"
 import { Schema } from "effect"
 
 /**
  * The scripts the browse adapter runs in a page about logins, on markup like real sites': which fields are a login and
- * which only look like one. happy-dom lays nothing out, so every element has a size but the `hidden` ones.
+ * which only look like one, and emptying the secrets left. happy-dom lays nothing out, so every element has a size but
+ * the `hidden` ones. `script/browse-login-check.ts` runs them in a real Chrome through the real browse.
  */
 function open(url: string, html: string) {
   const window = new Window({ url })
@@ -28,7 +29,7 @@ function open(url: string, html: string) {
       "scrollY",
       `return (${expression})`,
     )(world, window.document, window.location, window.Node, window.HTMLInputElement, window.Event, 0, 0) as unknown
-  const read = () => Schema.decodeUnknownSync(PageFields)(run(pageScript()))
+  const read = (sticky = false) => Schema.decodeUnknownSync(PageFields)(run(pageScript(sticky)))
   const input = (selector: string) => {
     const found = window.document.querySelector(selector)
     if (!(found instanceof window.HTMLInputElement)) throw new Error(`No input at ${selector}`)
@@ -232,4 +233,37 @@ test("fields in web components are found, each at a selector browse resolves", (
     password:
       "html > body:nth-child(2) > form:nth-child(1) > x-field:nth-child(2) >> div:nth-child(1):not(* > *) > input:nth-child(1)",
   })
+})
+
+test("a secret's field is confirmed where it was found and emptied as if the text had been deleted", () => {
+  const page = open("https://loja.example/login", classic)
+  page.read()
+  const user = page.input("[name=email]")
+  const password = page.input("[name=pass]")
+  const confirm = page.run(confirmScript) as (element: unknown, expected: { field: string; origin: string }) => boolean
+  const origin = "https://loja.example"
+  expect(confirm(password, { field: "password", origin: "https://outra.example" })).toBe(false)
+  expect(confirm(user, { field: "password", origin })).toBe(false)
+  expect(confirm(user, { field: "username", origin })).toBe(true)
+  expect(confirm(password, { field: "password", origin })).toBe(true)
+  user.value = "ana"
+  password.value = "Senha-Falsa-123"
+  // The page shows the password as text meanwhile: it is still the field that received it.
+  password.type = "text"
+  const heard: string[] = []
+  page.window.document.addEventListener("input", () => void heard.push(password.value))
+  expect(page.run(sweepScript(false))).toBe(1)
+  expect(password.value).toBe("Senha-Falsa-123")
+  page.run(sweepScript(true))
+  expect([user.value, password.value, heard]).toEqual(["ana", "", [""]])
+  expect(page.run(sweepScript(false))).toBe(0)
+  // Typed with the keyboard: only a password is a secret.
+  user.focus()
+  expect(page.run(markScript)).toBe(false)
+  password.type = "password"
+  password.value = "x"
+  password.focus()
+  expect(page.run(markScript)).toBe(true)
+  expect(page.run(sweepScript(true))).toBe(1)
+  expect([user.value, password.value]).toEqual(["ana", ""])
 })

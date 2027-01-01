@@ -21,7 +21,13 @@ function fakeChrome() {
   const inputs: ResourceProtocol.Input[] = []
   const forgotten: string[] = []
   const updated: Entry[] = []
-  const state = { tab: true as boolean, inputFails: false, gone: new Set<string>() }
+  const state = {
+    tab: true as boolean,
+    inputFails: false,
+    gone: new Set<string>(),
+    /** What `released` waits for (the secrets left in the page). */
+    clearing: Promise.resolve(),
+  }
   const adapter: Adapter = {
     // A browse session the relay no longer lists is `gone`.
     probe: async (entries) =>
@@ -41,6 +47,11 @@ function fakeChrome() {
       if (state.inputFails) throw new Error("Input.insertText failed")
       inputs.push(event)
     },
+    login: async (_entry, event) => {
+      inputs.push(event)
+      return "filled"
+    },
+    released: () => state.clearing,
     identify: async (meta) => {
       if (meta.kind !== "chrome" || !meta.browse) return meta
       if (!state.tab) throw new Error("A sessão do browse não tem aba aberta.")
@@ -255,6 +266,71 @@ test("typed text never reaches a log, not even when it fails", async () => {
   expect(fake.inputs).toEqual([{ type: "text", text: "senha-falsa-123" }])
   expect(lines.join("\n")).not.toContain("senha-falsa")
   expect(lines.some((line) => line.includes("input failed"))).toBe(true)
+})
+
+test("a login's result goes to the viewer in control alone; one that is not a line of text never reaches the page", async () => {
+  const { broker, fake, url } = await serve()
+  const resource = await broker.upsert(register)
+  await broker.control(resource.id, "take")
+  const watching = socket(url(resource.id, "view"))
+  const controlling = socket(url(resource.id, "control"))
+  await Promise.all([watching.opened, controlling.opened])
+  const login = { type: "login", id: "1", target: "1", origin: "http://127.0.0.1:5191", username: "ana" } as const
+  const send = (event: object) => controlling.ws.send(JSON.stringify({ type: "input", events: [event] }))
+  for (const password of ["senha\n", "senha\t", "\u0000", ""]) send({ ...login, password })
+  send({ ...login, password: "çenha falsa 1" })
+  expect(await controlling.next((message) => message.type === "login")).toEqual({
+    type: "login",
+    id: "1",
+    result: "filled",
+  })
+  const texts = (viewer: typeof watching, type: string) =>
+    viewer.messages.filter((message) => !(message instanceof Uint8Array) && message.type === type)
+  expect(texts(controlling, "error")).toEqual(Array(4).fill({ type: "error", message: "invalid message" }))
+  expect(fake.inputs).toEqual([{ ...login, password: "çenha falsa 1" }])
+  watching.ws.send(JSON.stringify({ type: "ping", t: 1 }))
+  await watching.next((message) => message.type === "pong")
+  expect(texts(watching, "login")).toEqual([])
+  expect(JSON.stringify(controlling.messages)).not.toContain("falsa")
+  // The socket may have dropped while it was typed: the next one in control hears it, a watching one does not.
+  const back = socket(url(resource.id, "control"))
+  const other = socket(url(resource.id, "view"))
+  expect(await back.next((message) => message.type === "login")).toMatchObject({ id: "1", result: "filled" })
+  await other.next((message) => message.type === "hello")
+  expect(texts(other, "login")).toEqual([])
+})
+
+test("agents stay out of a tab given back, or whose handoff ended, until the secrets typed there are gone", async () => {
+  const { broker, fake, events } = await serve()
+  const resource = await broker.upsert(register)
+  const hold = () => {
+    const held = Promise.withResolvers<void>()
+    fake.state.clearing = held.promise
+    return held.resolve
+  }
+  const locked = () => broker.locks().map((lock) => lock.id)
+
+  const returned = hold()
+  await broker.control(resource.id, "take")
+  events.length = 0
+  const release = broker.control(resource.id, "release")
+  await Bun.sleep(20)
+  // Alexandre is out at once, the session is not told yet.
+  expect((await broker.get(resource.id)).control).toBeUndefined()
+  expect([locked(), events]).toEqual([[resource.id], []])
+  returned()
+  await release
+  expect(locked()).toEqual([])
+  expect(events.map((event) => event.type)).toEqual(["released", "changed"])
+
+  const ended = hold()
+  await broker.control(resource.id, "take")
+  const finish = broker.finish(resource.id, Resources.handoffEndReasons.completed)
+  await Bun.sleep(20)
+  expect([locked(), fake.forgotten]).toEqual([[resource.id], []])
+  ended()
+  await finish
+  expect([locked(), fake.forgotten]).toEqual([[], [resource.id]])
 })
 
 test("ending a handoff ends its viewers with the reason, releases control quietly, keeps the resource and waits to announce", async () => {

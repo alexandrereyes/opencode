@@ -208,6 +208,8 @@ const statsMs = 2_000
 const mjpegRepeatMs = 100
 const stoppedRetentionMs = 7 * 24 * 3_600_000
 const portRetryMs = 5_000
+/** The longest agents wait for a resource Alexandre gave back to be cleared of his secrets. */
+const clearMs = 12_000
 
 /**
  * The session resources of this server (`docs/resources.md`): the rig's devices and the sessions' browser tabs, with
@@ -220,6 +222,10 @@ export function createBroker(options: BrokerOptions) {
   const secret = randomBytes(32).toString("base64url")
   const entries = new Map<string, Entry>()
   const locks = new Map<string, { token: string; since: number; expiresAt: number }>()
+  /** Resources Alexandre gave back whose adapter still empties what he typed: agents wait (`locks`). */
+  const clearing = new Map<string, { expiresAt: number }>()
+  /** How the last login went, by the control that asked: a viewer whose socket dropped meanwhile hears it on its next. */
+  const logins = new Map<string, { readonly token: string; readonly message: ResourceProtocol.ServerMessage }>()
   const lives = new Map<string, Live>()
   const snapshots = new Map<string, { at: number; maxWidth?: number; image: Promise<Image> }>()
   const queues = new Map<string, ReturnType<typeof makeInputQueue>>()
@@ -523,10 +529,13 @@ export function createBroker(options: BrokerOptions) {
     purposes.delete(id)
     entries.set(id, { ...rest, ...(purpose ? { purpose } : {}), updatedAt: now() })
     snapshots.delete(id)
+    const cleared = clear(entry)
     locks.delete(id)
     await queues.get(id)?.reset()
     queues.delete(id)
     endViewers(id, { type: "end", reason, kept: true })
+    // The agent's call ends next: nothing Alexandre typed in secret may still be in the page.
+    await cleared
     // The next connection opens without the handoff's locks.
     void options.browse.forget?.(entry).catch(() => undefined)
     persist()
@@ -545,19 +554,35 @@ export function createBroker(options: BrokerOptions) {
   }
 
   /**
+   * Once the input in flight finishes, the adapter undoes viewer-only behavior, such as the faster captures while
+   * Alexandre controls a tab, and empties the secrets he left. Until then (`clearMs` at most) agents stay out.
+   */
+  const clear = (entry: Entry) => {
+    logins.delete(entry.id)
+    const mark = { expiresAt: now() + clearMs }
+    clearing.set(entry.id, mark)
+    const cleared = (async () => {
+      await queues.get(entry.id)?.reset()
+      await adapterOf(entry).released?.(entry)
+    })().catch(() => undefined)
+    return Promise.race([cleared, new Promise<void>((resolve) => setTimeout(resolve, clearMs).unref())]).finally(
+      () => clearing.get(entry.id) === mark && clearing.delete(entry.id),
+    )
+  }
+
+  /**
    * Ends Alexandre's control. New inputs are refused at once and pending ones are dropped; the input in flight
-   * finishes and fingers still down are lifted before viewers and the session hear about the hand-back.
+   * finishes and fingers still down are lifted before viewers and the session hear about the hand-back. The session
+   * hears of it once the secrets he typed are gone from the page.
    */
   const release = async (id: string, reason: "returned" | "expired") => {
+    const held = entries.get(id)
     if (!locks.delete(id)) return
+    const cleared = held && clear(held)
     await queues.get(id)?.reset()
-    const entry = entries.get(id)
-    // Adapters undo viewer-only behavior, such as the faster captures while he controls a tab.
-    if (entry)
-      void adapterOf(entry)
-        .released?.(entry)
-        .catch(() => undefined)
     broadcastControl(id)
+    await cleared
+    const entry = entries.get(id)
     if (entry && !unlisted(entry))
       emit({
         type: "released",
@@ -832,6 +857,8 @@ export function createBroker(options: BrokerOptions) {
     live.viewers.add(viewer)
     viewer.live = live
     viewer.text(controlMessage(id, viewer))
+    const login = logins.get(id)
+    if (login && login.token === viewer.lock && login.token === locks.get(id)?.token) viewer.text(login.message)
     const filming = live.hello?.format === "h264"
     if (live.hello && (viewer.video || !filming)) viewer.text(live.hello)
     if (live.meta) viewer.text({ type: "meta", value: live.meta })
@@ -1082,6 +1109,20 @@ export function createBroker(options: BrokerOptions) {
     return queue.enqueue(token, events, done) ? ("ok" as const) : ("input_overflow" as const)
   }
 
+  const toController = (id: string, message: ResourceProtocol.ServerMessage) => {
+    const lock = locks.get(id)
+    lives.get(id)?.viewers.forEach((viewer) => lock && viewer.lock === lock.token && viewer.text(message))
+  }
+
+  /** Types a login, and tells only the viewer in control how it went. */
+  const typeLogin = async (entry: Entry, event: Extract<ResourceProtocol.Input, { type: "login" }>) => {
+    const result = await adapterOf(entry).login?.(entry, event)
+    const message = { type: "login", id: event.id, result: result ?? "failed" } as const
+    const lock = locks.get(entry.id)
+    if (lock) logins.set(entry.id, { token: lock.token, message })
+    toController(entry.id, message)
+  }
+
   const inputQueue = (id: string) => {
     const known = entries.get(id)
     const queue = makeInputQueue({
@@ -1089,8 +1130,9 @@ export function createBroker(options: BrokerOptions) {
       apply: async (event) => {
         const entry = entries.get(id)
         if (!entry) return
+        const applied = event.type === "login" ? await typeLogin(entry, event) : await adapterOf(entry).input(entry, event)
         // A browser's frames carry this server's clock; a device's its own, which the rig tells.
-        const at = (await adapterOf(entry).input(entry, event)) ?? (entry.rig ? undefined : now())
+        const at = applied ?? (entry.rig ? undefined : now())
         const live = lives.get(id)
         if (live) live.applied++
         return at
@@ -1099,12 +1141,7 @@ export function createBroker(options: BrokerOptions) {
       failed: (error) => {
         // Text may be a password: report the failure without the event.
         console.error(`resources: ${id} input failed`, error instanceof Error ? error.message : "unknown")
-        const lock = locks.get(id)
-        lives
-          .get(id)
-          ?.viewers.forEach(
-            (viewer) => lock && viewer.lock === lock.token && viewer.text({ type: "error", message: "input_failed" }),
-          )
+        toController(id, { type: "error", message: "input_failed" })
       },
     })
     queues.set(id, queue)
@@ -1383,9 +1420,9 @@ export function createBroker(options: BrokerOptions) {
     direct,
     ticket: (id: string, capability: Resources.Capability) => ticket(listed(id).id, capability),
     snapshot: (id: string, maxWidth?: number) => snapshot(listed(id).id, maxWidth),
-    /** What Alexandre controls now. */
+    /** What Alexandre controls now, or gave back and is still being cleared of what he typed in secret. */
     locks: () =>
-      [...locks].flatMap(([id, lock]): Lock[] => {
+      [...new Map([...clearing, ...locks])].flatMap(([id, lock]): Lock[] => {
         const entry = entries.get(id)
         if (!entry || unlisted(entry)) return []
         return [

@@ -11,7 +11,7 @@ import {
   tabNumber,
   type BrowseTab,
 } from "./browse-relay.js"
-import { evaluate, follow, PageFields, type Found } from "./login.js"
+import { evaluate, fillLogin, follow, markFocused, PageFields, sweep, type Found } from "./login.js"
 import { pageScript } from "./login-page.js"
 import type { Adapter, Entry, Image, Probe, StreamSink } from "./types.js"
 
@@ -98,7 +98,7 @@ export interface Focus {
   readonly origin?: string
 }
 
-/** A login the page asks for, where the viewer can offer to fill it in. */
+/** A login the page asks for, where the viewer can offer to fill it in (`login` input). */
 export interface Login {
   /** The site that receives it: the iframe's when it is `embedded` in a page of another one. */
   readonly origin: string
@@ -123,7 +123,8 @@ export interface ChromeState {
   readonly focus: Focus
   /** Counts taps that landed on an editable field, so the viewer reopens its keyboard on the same field. */
   readonly editTaps: number
-  readonly login?: Login
+  /** Null when the page asks for none: viewers merge each `meta` over the last one, so it is never left out. */
+  readonly login: Login | null
   /** CSS pixels of the mirrored viewport. */
   readonly viewport?: { readonly width: number; readonly height: number }
 }
@@ -156,6 +157,12 @@ interface View {
   focus: Focus
   editTaps: number
   login?: Found
+  /** The iframe (its selector) that has the focus, if one does. */
+  frame?: string
+  /** The documents a secret went to (an iframe's selector, or the tab's page), by tab, to empty once control ends. */
+  secrets: Map<number, Set<string | undefined>>
+  /** The last click or Enter, which may have sent a login. */
+  sentAt: number
   /** The listed tabs the resource holds (the tab menu). */
   tabs: readonly ListedTab[]
   page?: Pick<ChromeState, "url" | "title" | "canGoBack" | "canGoForward">
@@ -239,6 +246,8 @@ export function makeBrowseAdapter() {
       controlled: false,
       focus: { editable: false },
       editTaps: 0,
+      secrets: new Map(),
+      sentAt: 0,
       tabs: [],
       stale: true,
       hurry: false,
@@ -299,6 +308,7 @@ export function makeBrowseAdapter() {
     const focus = decodeFocus(found.focus)
     view.focus = focus.editable && found.origin !== page.origin ? { ...focus, origin: found.origin } : focus
     view.login = found.login
+    view.frame = found.frame
   }
 
   /** The view shows another tab: nothing of the previous one's page stays. */
@@ -307,6 +317,7 @@ export function makeBrowseAdapter() {
     view.page = undefined
     view.focus = { editable: false }
     view.login = undefined
+    view.frame = undefined
     view.stale = true
   }
 
@@ -322,7 +333,7 @@ export function makeBrowseAdapter() {
       tabs: shown.map((tab) => ({ id: String(tab.tab), title: tab.title, url: tab.url })),
       focus: view.focus,
       editTaps: view.editTaps,
-      ...(view.login ? { login: shownLogin(view.login, view.page?.url) } : {}),
+      login: view.login ? shownLogin(view.login, view.page?.url) : null,
       ...(view.viewport
         ? { viewport: { width: Math.round(view.viewport.width), height: Math.round(view.viewport.height) } }
         : {}),
@@ -367,7 +378,7 @@ export function makeBrowseAdapter() {
   }
 
   /** Queues work on the followed tab after the inputs before it; the stream captures again once it is done. */
-  const enqueue = (view: View, work: (tab: number) => Promise<unknown>) => {
+  const enqueue = <A>(view: View, work: (tab: number) => Promise<A>) => {
     const run = view.queue.then(async () => work(await tabOf(view)))
     view.queue = run.catch(() => undefined)
     view.working++
@@ -427,6 +438,7 @@ export function makeBrowseAdapter() {
       if (event.phase === "moved") return
       view.gesture = undefined
       await act(view, "click", { x: at.x, y: at.y })
+      view.sentAt = Date.now()
       return void probeFocus(view, true)
     }
     gesture.mode ??= Date.now() - gesture.at >= browseSettings.holdMs ? "drag" : "scroll"
@@ -467,6 +479,30 @@ export function makeBrowseAdapter() {
     if (!view.controlled) return economy ? browseSettings.economyMs : browseSettings.watchingMs
     const active = view.working > 0 || Date.now() - view.usedAt < browseSettings.activeForMs
     return active ? browseSettings.activeMs : browseSettings.controlledMs
+  }
+
+  /** Remembers that a secret is about to go to `frame` of the tab. */
+  const secret = (view: View, tab: number, frame: string | undefined) => {
+    view.secrets.set(tab, (view.secrets.get(tab) ?? new Set()).add(frame))
+  }
+
+  /** Before Alexandre types in a password field with the keyboard: it is emptied too when control ends. */
+  const guard = async (view: View) => {
+    if (view.focus.field !== "password" || view.tab === undefined) return
+    secret(view, view.tab, view.frame)
+    await markFocused(view.tab, view.frame).catch(() => undefined)
+  }
+
+  /** Types a login in the tab and site Alexandre saw (`target`, `origin`), or nowhere. */
+  const login = async (view: View, event: Extract<Input, { type: "login" }>) => {
+    const known = view.login
+    const result = await enqueue(view, async (tab) => {
+      if (String(tab) !== event.target || known?.origin !== event.origin) return "changed" as const
+      if (event.password || event.code) secret(view, tab, known.frame)
+      return fillLogin(tab, event, known)
+    }).catch(() => "failed" as const)
+    void probeFocus(view, false)
+    return result
   }
 
   /** Waits `ms` before the next capture, or less when an input or the end of the stream comes first. */
@@ -634,6 +670,8 @@ export function makeBrowseAdapter() {
           return wheel(view, event.dx * size.width, event.dy * size.height)
         }
         case "key": {
+          if (event.key.length === 1) await guard(view)
+          if (event.key === "Enter") view.sentAt = Date.now()
           await act(view, "press", { key: combo(event) })
           if (event.key === "Tab" || event.key === "Enter" || event.key === "Escape") void probeFocus(view, false)
           return
@@ -641,6 +679,7 @@ export function makeBrowseAdapter() {
         case "text":
           // Never log `event.text` (it may be a password), nor an error that could carry it.
           if (event.text.length === 0) return
+          await guard(view)
           await act(view, "type", { text: event.text }).catch(() => {
             throw new Error("browse type failed")
           })
@@ -653,9 +692,25 @@ export function makeBrowseAdapter() {
       }
     },
 
+    async login(entry: Entry, event: Extract<Input, { type: "login" }>) {
+      const view = viewOf(entry)
+      view.controlled = true
+      return login(view, event)
+    },
+
     async released(entry: Entry) {
       const view = views.get(entry.id)
-      if (view) view.controlled = false
+      if (!view) return
+      view.controlled = false
+      // Control taken again is Alexandre back at the page: what he left is his until he gives it back once more.
+      const back = () => view.controlled
+      await Promise.all(
+        [...view.secrets].map(async ([tab, frames]) => {
+          await sweep(tab, [...frames], { sentAt: view.sentAt, stop: back })
+          if (!back()) view.secrets.delete(tab)
+        }),
+      )
+      hurry(view)
     },
 
     /**

@@ -2,15 +2,19 @@ import fs from "node:fs/promises"
 import os from "node:os"
 import path from "node:path"
 import type { ChromeState } from "../../src/resources/adapters/chrome-browse"
+import { confirmScript, markScript, sweepScript } from "../../src/resources/adapters/login-page"
 import type { Adapter, Entry, StreamSink } from "../../src/resources/adapters/types"
 import type { Resources } from "../../src/resources/rpc"
 
 /**
  * browse 0.1.5's relay as its HTTP API answers (`POST /tools/call`, `POST /tools/cancel`, `GET /extension/status`),
  * without a browser: every tab listed to every caller (chosen `id`, `opener`, `lastUsed` as given), a screenshot of
- * `view` CSS pixels, an `eval` that answers `page`, and every other tool answering `{}`. Every call is kept in
+ * `view` CSS pixels, an `eval` that answers `page` (and `login` to the login scripts), and every other tool answering `{}`. Every call is kept in
  * `calls`, as sent, with its key. `env` points the relay client at it (port and token file).
  */
+
+/** The ref a fake snapshot gives the element at `selector`. */
+export const refOf = (selector: string) => `e${Bun.hash.crc32(selector)}`
 
 export const token = "relay-token-0123456789abcdefghijklmnopqrstuvwxyzAB"
 
@@ -47,6 +51,8 @@ export async function fakeRelay() {
     >,
     /** What the same scripts answer in an iframe, by its selector. */
     frames: {} as Record<string, unknown>,
+    /** What the page's login scripts answer: whether a field is still the one found, and the secrets left. */
+    login: { confirmed: true, left: 0 },
     /** Tools that wait until `release()` (or until their call is cancelled). */
     hold: new Set<string>(),
   }
@@ -80,9 +86,19 @@ export async function fakeRelay() {
     if (name === "eval") {
       const expression = String(args.expression)
       if (expression === "[innerWidth, innerHeight]") return text([state.view.width, state.view.height])
+      if (expression === confirmScript) return text(state.login.confirmed)
+      if (expression === markScript) return text(true)
+      if (expression === sweepScript(false)) return text(state.login.left)
+      if (expression === sweepScript(true)) {
+        const left = state.login.left
+        state.login.left = 0
+        return text(left)
+      }
       if (typeof args.frame === "string") return text(state.frames[args.frame])
       return text({ origin: URL.parse(String(state.page.url))?.origin ?? "null", ...state.page })
     }
+    if (name === "snapshot")
+      return { content: [{ type: "text", text: `- textbox "${args.within}" [ref=${refOf(String(args.within))}]` }] }
     return text({})
   }
 

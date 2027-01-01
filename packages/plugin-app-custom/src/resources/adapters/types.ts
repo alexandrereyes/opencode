@@ -1,4 +1,4 @@
-import type { Hello, Input, Profile } from "../protocol.js"
+import type { Hello, Input, LoginResult, Profile } from "../protocol.js"
 import type { Resources } from "../rpc.js"
 import type { BrowseTab } from "./browse-relay.js"
 
@@ -127,12 +127,17 @@ export interface Adapter {
    * was called, without waiting for the one before.
    */
   readonly inputWindow?: number
+  /** Types a `login`, which never goes through `input`: without this, a resource takes none. Never rejects with a value. */
+  login?(entry: Entry, event: Extract<Input, { type: "login" }>): Promise<LoginResult>
   /**
    * Completes a registration's metadata before the broker matches it: browse's integer for the tab `targetID` names by
    * integer or chosen id, which must be open.
    */
   identify?(meta: Resources.Meta): Promise<Resources.Meta>
-  /** Alexandre's control ended (returned or expired): undo viewer-only behavior. */
+  /**
+   * Alexandre's control ended (returned, expired, or with its handoff): undo viewer-only behavior and empty the secrets
+   * he left in the page. The agents stay out until it resolves.
+   */
   released?(entry: Entry): Promise<void>
   /** The resource left the registry: close what the adapter keeps open for it. */
   forget?(entry: Entry): Promise<void>
