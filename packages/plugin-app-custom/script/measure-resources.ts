@@ -8,9 +8,11 @@
  *   bun script/measure-resources.ts --device '<JSON>' [--leg 26] [--viewer 26] [--mbps 10] [--profile economy]
  *     [--formats h264,jpeg] [--taps 30] [--drags 10] [--rig <rig binary>] [--source <other checkout>] [--label text]
  *
- * `--leg` and `--viewer` are one-way milliseconds, `--mbps` the bandwidth towards the viewer. The device opens a page of
- * this script's in its browser: it changes color at each touch, reports what it got of each drag and, for the frame
- * rate, scrolls a page full of text. Runs on the device's machine; prints one line of JSON.
+ * `--leg` and `--viewer` are one-way milliseconds, `--mbps` the bandwidth towards the viewer. In pictures a touch counts
+ * until the frame where the color changed; in video until the first one captured after it, which can come before. The
+ * device opens a page of this script's in its browser (Chrome on Android, which has to be enabled): it changes color at
+ * each touch, reports what it got of each drag and, for the frame rate, scrolls a page full of text. Runs on the
+ * device's machine; prints one line of JSON.
  */
 import os from "node:os"
 import path from "node:path"
@@ -102,7 +104,7 @@ const page = Bun.serve({
 })
 const html = `<!doctype html><meta name=viewport content="width=device-width,initial-scale=1,user-scalable=no">
 <style>html,body{margin:0;height:100%;overflow:hidden;touch-action:none;background:#1e88e5;color:#fff}
-#list{position:absolute;top:160px;font:15px/20px sans-serif;display:none}</style><div id=list></div><script>
+#list{position:absolute;top:160px;font:15px/20px sans-serif;display:none;pointer-events:none}</style><div id=list></div><script>
 let touches = 0, gesture, y = 0
 list.innerHTML = Array.from({ length: 400 }, (_, i) => "Linha " + i + " de uma lista que rola sem parar " + i * 7919 % 9973).join("<br>")
 addEventListener("touchstart", () => {
@@ -198,7 +200,7 @@ const open =
     : [
         path.join(os.homedir(), "Library/Android/sdk/platform-tools/adb"),
         ...["-s", device.serial!, "shell", "am", "start", "-a", "android.intent.action.VIEW"],
-        ...["-d", `http://10.0.2.2:${page.port}/`],
+        ...["-d", `http://10.0.2.2:${page.port}/`, "com.android.chrome"],
       ]
 await Bun.spawn(open, { stdout: "ignore" }).exited
 await Bun.sleep(4_000)
@@ -206,7 +208,9 @@ await Bun.sleep(4_000)
 const id = devices[0]!.id
 await broker.control(id, "take")
 const ticket = broker.ticket(id, "control")
-const socket = new WebSocket(`ws://127.0.0.1:${network.port}${ticket.path}/stream?ticket=${ticket.ticket}`)
+const socket = new WebSocket(
+  `ws://127.0.0.1:${network.port}${ticket.path}/stream?ticket=${ticket.ticket}&formats=${options.formats}`,
+)
 socket.binaryType = "arraybuffer"
 const opened = performance.now()
 const seen = { frames: 0, bytes: 0, at: 0, format: "", size: "", echo: false, next: -1, ended: "" }
@@ -228,9 +232,9 @@ socket.onmessage = (event) => {
     seen.echo = message.echo === true
     say({ type: "ack", n: 0 })
     if (options.profile !== "standard") say({ type: "profile", value: options.profile })
-    if (message.formats) say({ type: "formats", value: options.formats.split(",") })
   }
-  if (message.type === "hello") Object.assign(seen, { format: message.format, size: `${message.width}x${message.height}` })
+  if (message.type === "hello")
+    Object.assign(seen, { format: message.format, size: `${message.width}x${message.height}` })
   if (message.type === "echo") seen.next = message.seq
   if (message.type === "error" || message.type === "end") seen.ended = event.data
 }
@@ -240,7 +244,8 @@ async function until(condition: () => boolean, ms: number) {
   while (!condition() && performance.now() < deadline) await Bun.sleep(2)
   return condition()
 }
-const still = () => until(() => performance.now() - seen.at > 250, 5_000)
+/** Pictures stop with the screen; video goes on, and there only the server says which frame comes after the touch. */
+const still = () => (seen.format === "h264" ? Bun.sleep(350) : until(() => performance.now() - seen.at > 250, 5_000))
 const counter = { seq: 0 }
 const touch = (phase: "began" | "moved" | "ended", y: number) => {
   const seq = ++counter.seq
@@ -258,7 +263,8 @@ async function tap() {
 }
 const spread = (values: readonly number[]) => {
   const sorted = values.toSorted((a, b) => a - b)
-  const at = (share: number) => Number(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))]?.toFixed(1))
+  const at = (share: number) =>
+    Number(sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * share))]?.toFixed(1))
   return { n: sorted.length, p50: at(0.5), p90: at(0.9) }
 }
 
