@@ -977,8 +977,9 @@ export function createBroker(options: BrokerOptions) {
       apply: async (event) => {
         const entry = entries.get(id)
         if (!entry) return
-        const result = await adapterOf(entry).input(entry, event)
-        if (event.type === "login") toController(id, { type: "login", id: event.id, result: result ?? "failed" })
+        if (event.type !== "login") return adapterOf(entry).input(entry, event)
+        const result = await adapterOf(entry).login?.(entry, event)
+        toController(id, { type: "login", id: event.id, result: result ?? "failed" })
       },
       holds: (token) => locks.get(id)?.token === token,
       failed: (error) => {

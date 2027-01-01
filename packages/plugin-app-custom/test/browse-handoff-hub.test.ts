@@ -46,7 +46,10 @@ function fakeChrome() {
     input: async (_entry, event) => {
       if (state.inputFails) throw new Error("Input.insertText failed")
       inputs.push(event)
-      return event.type === "login" ? "filled" : undefined
+    },
+    login: async (_entry, event) => {
+      inputs.push(event)
+      return "filled"
     },
     released: () => state.clearing,
     identify: async (meta) => {

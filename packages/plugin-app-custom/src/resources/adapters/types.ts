@@ -111,8 +111,9 @@ export interface Adapter {
   probe?(entries: readonly Entry[]): Promise<ReadonlyMap<string, Probe>>
   snapshot(entry: Entry, maxWidth?: number): Promise<Image>
   stream(entry: Entry, sink: StreamSink, signal: AbortSignal): Promise<void>
-  /** A `login` resolves with how it went, which the broker tells the viewer in control. */
-  input(entry: Entry, event: Input): Promise<LoginResult | void>
+  input(entry: Entry, event: Input): Promise<void>
+  /** Types a `login`, which never goes through `input`: without this, a resource takes none. Never rejects with a value. */
+  login?(entry: Entry, event: Extract<Input, { type: "login" }>): Promise<LoginResult>
   /**
    * Completes a registration's metadata before the broker matches it: browse's integer for the tab `targetID` names by
    * integer or chosen id, which must be open.

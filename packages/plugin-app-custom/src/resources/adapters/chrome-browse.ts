@@ -676,8 +676,6 @@ export function makeBrowseAdapter(companion?: Companion) {
             throw new Error("browse type failed")
           })
           return
-        case "login":
-          return login(view, event)
         case "passkey":
           if (companion?.answer(entry.id, event.id, event.action) && event.action === "approve")
             view.sink?.notice?.("A aba está na frente no Chrome do Mac: peça a passkey de novo por lá e aprove.")
@@ -688,6 +686,13 @@ export function makeBrowseAdapter(companion?: Companion) {
           if (event.button === "back") return navigate(view, { type: "navigate", action: "back" })
           return
       }
+    },
+
+    async login(entry: Entry, event: Extract<Input, { type: "login" }>) {
+      const view = viewOf(entry)
+      view.controlled = true
+      watch(view)
+      return login(view, event)
     },
 
     async released(entry: Entry) {

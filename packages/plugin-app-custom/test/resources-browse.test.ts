@@ -358,23 +358,23 @@ test("a login is typed only in the tab, site and fields Alexandre saw, and its s
   } as const
 
   // Another tab or site, a field the page no longer asks for, or one that is not the one found: nothing is typed.
-  expect(await adapter.input(entry, { ...event, target: "12" })).toBe("changed")
-  expect(await adapter.input(entry, { ...event, origin: "https://banco.example" })).toBe("changed")
-  expect(await adapter.input(entry, { ...event, code: "123456" })).toBe("changed")
+  expect(await adapter.login(entry, { ...event, target: "12" })).toBe("changed")
+  expect(await adapter.login(entry, { ...event, origin: "https://banco.example" })).toBe("changed")
+  expect(await adapter.login(entry, { ...event, code: "123456" })).toBe("changed")
   fake.state.login.confirmed = false
-  expect(await adapter.input(entry, event)).toBe("changed")
+  expect(await adapter.login(entry, event)).toBe("changed")
   fake.state.login.confirmed = true
   // The page went to another site after the viewer last heard of it.
   browseSettings.stateMs = 60_000
   await Bun.sleep(30)
   fake.state.page = { ...asks, url: "https://falso.example/" }
-  expect(await adapter.input(entry, event)).toBe("changed")
+  expect(await adapter.login(entry, event)).toBe("changed")
   expect([...fake.named("fill"), ...fake.named("type")]).toEqual([])
   fake.state.page = asks
   browseSettings.stateMs = 0
   await viewer.until(() => shown()?.origin === "http://127.0.0.1:5191")
 
-  expect(await adapter.input(entry, event)).toBe("filled")
+  expect(await adapter.login(entry, event)).toBe("filled")
   expect(fake.named("fill").map((call) => call.arguments)).toEqual([
     {
       tab: 10,
@@ -424,7 +424,7 @@ test("a login inside another site's iframe is read and typed there, and named by
   const origin = "https://login.banco.example"
   expect(viewer.states.at(-1)?.login).toEqual({ origin, embedded: true, fields: ["code"] })
   expect(viewer.states.at(-1)?.focus).toEqual({ editable: true, field: "one-time-code", origin })
-  expect(await adapter.input(entry, { type: "login", id: "1", target: "10", origin, code: "123456" })).toBe("filled")
+  expect(await adapter.login(entry, { type: "login", id: "1", target: "10", origin, code: "123456" })).toBe("filled")
   // A code in boxes is typed from the first one on.
   expect(fake.named("type").map((call) => call.arguments)).toEqual([
     { tab: 10, ref: refOf("#frame >> frame >> #c"), text: "123456" },
