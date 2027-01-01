@@ -444,6 +444,21 @@ test("a page read before a newer one never brings its login or focus back, howev
   ])
 })
 
+test("a capture Chrome never answers is given up and tried again: the viewer's stream goes on", async () => {
+  const fake = await relay()
+  Object.assign(browseSettings, { watchingMs: 5, shotMs: 40 })
+  fake.state.tabs = [{ tab: 10, url: "https://site.example/", title: "Site" }]
+  const viewer = watch(makeBrowseAdapter(), browseEntry({ browse: A, targetID: "10" }, [10]))
+  stops.push(() => viewer.stop())
+  await viewer.until(() => viewer.frames.length === 1)
+  const stuck = fake.late("screenshot")
+  await stuck.taken
+  fake.state.frame = "frame-2"
+  await viewer.until(() => viewer.frames.length === 2)
+  expect(viewer.notices).toEqual(["O navegador está demorando a entregar a imagem da aba."])
+  stuck.deliver()
+})
+
 test("a login inside another site's iframe is read and typed there, and named by its own origin", async () => {
   Object.assign(browseSettings, { controlledMs: 10, watchingMs: 10, stateMs: 0 })
   const fake = await relay()

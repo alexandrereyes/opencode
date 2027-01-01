@@ -45,6 +45,11 @@ export const browseSettings = {
   holdMs: 500,
   /** The longest a viewer's call may take (an input waits for what it changed). */
   callMs: 15_000,
+  /**
+   * The longest the stream waits for a capture, which takes a tenth of a second: Chrome sometimes never answers one (seen
+   * with its page going away, and with the Mac locked), and browse holds the tab's next calls, inputs included, behind it.
+   */
+  shotMs: 3_000,
   /** A capture that fails while its tab stays open is retried after this long, with a notice at most this often. */
   retryMs: 1_000,
   noticeMs: 10_000,
@@ -301,12 +306,8 @@ export function makeBrowseAdapter(companion?: Companion) {
     return (view.tab = found.tab)
   }
 
-  const capture = async (tab: number, quality: number, signal?: AbortSignal) => {
-    const output = await callTool(
-      "screenshot",
-      { tab, format: "jpeg", quality, scale: "css" },
-      { signal, timeoutMs: browseSettings.callMs },
-    )
+  const capture = async (tab: number, quality: number, signal?: AbortSignal, timeoutMs = browseSettings.callMs) => {
+    const output = await callTool("screenshot", { tab, format: "jpeg", quality, scale: "css" }, { signal, timeoutMs })
     const data = imageOf(output)
     const shot = jsonOf(output, Shot)
     if (!data || !shot) throw new RelayError("refused", "browse screenshot: resposta sem imagem.")
@@ -634,6 +635,7 @@ export function makeBrowseAdapter(companion?: Companion) {
             tab,
             economy ? browseSettings.economyQuality : browseSettings.quality,
             signal,
+            browseSettings.shotMs,
           ).then(
             (frame) => ({ frame }),
             (error: unknown) => ({ error }),
@@ -641,7 +643,8 @@ export function makeBrowseAdapter(companion?: Companion) {
           if (signal.aborted) return
           if ("error" in shot) {
             const error = shot.error
-            if (!(error instanceof RelayError) || error.reason !== "tool") throw error
+            const late = error instanceof RelayError && error.reason === "cancelled"
+            if (!late && !(error instanceof RelayError && error.reason === "tool")) throw error
             const listed = await list(signal)
             view.tabs = mine(view, listed)
             // The tab closed: a handoff's has no replacement; otherwise the resource's last used tab takes over.
@@ -654,9 +657,13 @@ export function makeBrowseAdapter(companion?: Companion) {
             }
             if (Date.now() - noticeAt >= browseSettings.noticeMs) {
               noticeAt = Date.now()
-              sink.notice?.(`O navegador não deixou capturar a aba: ${error.message}`)
+              sink.notice?.(
+                late
+                  ? "O navegador está demorando a entregar a imagem da aba."
+                  : `O navegador não deixou capturar a aba: ${error.message}`,
+              )
             }
-            await pause(view, browseSettings.retryMs, signal)
+            if (!late) await pause(view, browseSettings.retryMs, signal)
             continue
           }
           const frame = shot.frame
